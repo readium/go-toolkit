@@ -26,6 +26,9 @@ func (c *retainedCache) slice(start, end int64) ([]byte, bool) {
 	if c.size <= 0 || start < 0 || end < start {
 		return nil, false
 	}
+	if start >= c.size {
+		return []byte{}, true
+	}
 	if end >= c.size {
 		end = c.size - 1
 	}
@@ -41,9 +44,7 @@ func (c *retainedCache) slice(start, end int64) ([]byte, bool) {
 		// cached block may be short if it sits at the end of the resource).
 		base := b * c.blockSize
 		needEnd := end
-		if blockEnd := base + c.blockSize - 1; needEnd > blockEnd {
-			needEnd = blockEnd
-		}
+		needEnd = base + min(needEnd-base, c.blockSize-1)
 		if int64(len(blk)) <= needEnd-base {
 			return nil, false
 		}
@@ -152,6 +153,9 @@ func (r *cachedResource) Stream(ctx context.Context, w io.Writer, start, end int
 	s, e, whole := r.normalize(start, end)
 	if whole {
 		return r.Resource.Stream(ctx, w, start, end)
+	}
+	if r.cache.size > 0 && s >= r.cache.size && e >= s {
+		return 0, nil
 	}
 
 	pre := r.cache.prefix(s, e)

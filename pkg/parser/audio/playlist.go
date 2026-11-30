@@ -1,8 +1,12 @@
 package audio
 
 import (
+	"bytes"
 	"encoding/xml"
+	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -53,6 +57,9 @@ func parseM3U(content []byte) []playlistEntry {
 			}
 			continue
 		}
+		if len(entries) == maxChapters {
+			return nil
+		}
 		entries = append(entries, playlistEntry{Path: line, Title: pendingTitle})
 		pendingTitle = ""
 	}
@@ -63,7 +70,6 @@ func parseM3U(content []byte) []playlistEntry {
 func parsePLS(content []byte) []playlistEntry {
 	files := map[int]string{}
 	titles := map[int]string{}
-	maxIndex := 0
 	for raw := range strings.SplitSeq(string(content), "\n") {
 		line := strings.TrimSpace(raw)
 		before, after, ok := strings.Cut(line, "=")
@@ -74,25 +80,25 @@ func parsePLS(content []byte) []playlistEntry {
 		value := strings.TrimSpace(after)
 		switch {
 		case strings.HasPrefix(key, "file"):
-			if n, err := strconv.Atoi(key[4:]); err == nil {
+			if n, err := strconv.Atoi(key[4:]); err == nil && n > 0 {
 				files[n] = value
-				if n > maxIndex {
-					maxIndex = n
+				if len(files) > maxChapters {
+					return nil
 				}
 			}
 		case strings.HasPrefix(key, "title"):
-			if n, err := strconv.Atoi(key[5:]); err == nil {
+			if n, err := strconv.Atoi(key[5:]); err == nil && n > 0 {
 				titles[n] = value
+				if len(titles) > maxChapters {
+					return nil
+				}
 			}
 		}
 	}
 
 	var entries []playlistEntry
-	for i := 1; i <= maxIndex; i++ {
-		path, ok := files[i]
-		if !ok {
-			continue
-		}
+	for _, i := range slices.Sorted(maps.Keys(files)) {
+		path := files[i]
 		entries = append(entries, playlistEntry{Path: path, Title: titles[i]})
 	}
 	return entries
@@ -100,24 +106,55 @@ func parsePLS(content []byte) []playlistEntry {
 
 // parseXSPF parses an XSPF (XML Shareable Playlist Format) playlist.
 func parseXSPF(content []byte) []playlistEntry {
-	var doc struct {
-		Tracks []struct {
-			Location string `xml:"location"`
-			Title    string `xml:"title"`
-		} `xml:"trackList>track"`
-	}
-	if err := xml.Unmarshal(content, &doc); err != nil {
-		return nil
-	}
+	decoder := xml.NewDecoder(bytes.NewReader(content))
 	var entries []playlistEntry
-	for _, t := range doc.Tracks {
-		location := strings.TrimSpace(t.Location)
-		if location == "" {
-			continue
+	var elements []string
+	var track playlistEntry
+	var field strings.Builder
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return entries
 		}
-		entries = append(entries, playlistEntry{Path: location, Title: strings.TrimSpace(t.Title)})
+		if err != nil {
+			return nil
+		}
+		switch elem := token.(type) {
+		case xml.StartElement:
+			if len(elements) == 128 {
+				return nil
+			}
+			elements = append(elements, elem.Name.Local)
+			if len(elements) == 4 {
+				field.Reset()
+			}
+		case xml.CharData:
+			if len(elements) == 4 && elements[1] == "trackList" && elements[2] == "track" && (elements[3] == "title" || elements[3] == "location") {
+				field.Write(elem)
+			}
+		case xml.EndElement:
+			if len(elements) >= 3 && elements[1] == "trackList" && elements[2] == "track" {
+				switch len(elements) {
+				case 4:
+					switch elem.Name.Local {
+					case "location":
+						track.Path = strings.TrimSpace(field.String())
+					case "title":
+						track.Title = strings.TrimSpace(field.String())
+					}
+				case 3:
+					if track.Path != "" {
+						if len(entries) == maxChapters {
+							return nil
+						}
+						entries = append(entries, track)
+					}
+					track = playlistEntry{}
+				}
+			}
+			elements = elements[:len(elements)-1]
+		}
 	}
-	return entries
 }
 
 // parseCUE parses a CUE sheet, which splits one or more audio files into tracks
@@ -142,6 +179,9 @@ func parseCUE(content []byte) []playlistEntry {
 	}
 
 	for raw := range strings.SplitSeq(string(content), "\n") {
+		if len(entries) > maxChapters {
+			return nil
+		}
 		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
 		if line == "" {
 			continue
@@ -174,6 +214,9 @@ func parseCUE(content []byte) []playlistEntry {
 		}
 	}
 	flush()
+	if len(entries) > maxChapters {
+		return nil
+	}
 	return entries
 }
 
@@ -216,7 +259,7 @@ func cueIndex(rest string) (int, float64, bool) {
 // parseCUETime parses a CUE timecode "MM:SS:FF" (FF = frames, 75 per second)
 // into seconds.
 func parseCUETime(s string) (float64, bool) {
-	parts := strings.Split(s, ":")
+	parts := strings.SplitN(s, ":", 4)
 	if len(parts) != 3 {
 		return 0, false
 	}

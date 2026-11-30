@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -18,29 +19,18 @@ type chapterEntry struct {
 	Start float64
 }
 
-// chaptersToLinks turns the chapters found within a single audio resource into
-// table-of-contents links pointing into that resource using media-fragment time
-// offsets (e.g. `track.m4b#t=123.4`).
-func chaptersToLinks(entries []chapterEntry, base manifest.Link) manifest.LinkList {
-	links := make(manifest.LinkList, 0, len(entries))
-	for _, e := range entries {
-		links = append(links, chapterLink(base, e.Title, e.Start))
-	}
-	return links
-}
-
 // chapterLink builds a TOC link into base at the given start offset. A negative
 // or zero offset produces a link to the whole resource.
 func chapterLink(base manifest.Link, title string, start float64) manifest.Link {
 	href := base.URL(nil, nil).String()
-	if start > 0 {
+	if start > 0 && start < float64(math.MaxInt64)/float64(time.Second) {
 		begin := time.Duration(start * float64(time.Second))
 		href += "#" + guidednavigation.Clip{Begin: &begin}.MediaFragment()
 	}
 	return manifest.Link{
 		Href:      manifest.MustNewHREFFromString(href, false),
 		MediaType: base.MediaType,
-		Title:     title,
+		Title:     strings.Clone(title),
 	}
 }
 
@@ -71,7 +61,10 @@ func vorbisChapters(tags *audioTags) []chapterEntry {
 		if !ok {
 			continue
 		}
-		index, _ := strconv.Atoi(m[1])
+		index, err := strconv.Atoi(m[1])
+		if err != nil {
+			continue
+		}
 		name, _ := tags.Raw["CHAPTER"+m[1]+"NAME"].(string)
 		if name == "" {
 			name, _ = tags.Raw["chapter"+m[1]+"name"].(string)
@@ -89,7 +82,7 @@ func vorbisChapters(tags *audioTags) []chapterEntry {
 
 // parseTimecode parses a "HH:MM:SS.mmm" timecode into seconds.
 func parseTimecode(s string) (float64, bool) {
-	parts := strings.Split(strings.TrimSpace(s), ":")
+	parts := strings.SplitN(strings.TrimSpace(s), ":", 4)
 	if len(parts) != 3 {
 		return 0, false
 	}

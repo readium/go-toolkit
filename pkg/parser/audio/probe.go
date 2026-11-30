@@ -23,15 +23,11 @@ type probeResult struct {
 // scattered chapter samples (<= 0 for the default). The bitrate is computed as
 // the average over the whole resource, which is the most portable definition
 // across the many supported container formats.
-func probeAudioFile(ctx context.Context, res fetcher.Resource, link manifest.Link, tags *audioTags, extractChapters bool, concurrency int) probeResult {
-	size, _ := res.Length(ctx)
-
+func probeAudioFile(ctx context.Context, res fetcher.Resource, size int64, link manifest.Link, tags *audioTags, extractChapters bool, concurrency int) probeResult {
 	var result probeResult
 	switch audioFamily(link) {
 	case familyMP4:
-		duration, chapters, _ := probeMP4(ctx, res, extractChapters, concurrency)
-		result.Duration = duration
-		result.Chapters = chapters
+		result.Duration, result.Chapters = probeMP4(ctx, res, size, extractChapters, concurrency)
 	case familyOgg:
 		result.Duration = probeOggDuration(ctx, res, size)
 		if extractChapters {
@@ -54,12 +50,20 @@ func probeAudioFile(ctx context.Context, res fetcher.Resource, link manifest.Lin
 		result.Duration = probeAACDuration(ctx, res, size)
 	}
 
+	result.Duration = positiveFinite(result.Duration)
 	if result.Duration > 0 && size > 0 {
 		// kbps = bytes * 8 bits / 1000 / seconds, rounded to one decimal place.
 		kbps := float64(size) * 8 / 1000 / result.Duration
-		result.Bitrate = math.Round(kbps*10) / 10
+		result.Bitrate = positiveFinite(math.Round(kbps*10) / 10)
 	}
 	return result
+}
+
+func positiveFinite(v float64) float64 {
+	if v > 0 && !math.IsInf(v, 0) {
+		return v
+	}
+	return 0
 }
 
 type audioFormatFamily int
@@ -110,12 +114,14 @@ func linkExtension(link manifest.Link) string {
 // readRange reads length bytes starting at offset, clamping at the resource's
 // end. It returns nil on error.
 func readRange(ctx context.Context, res fetcher.Resource, offset, length int64) []byte {
-	if length <= 0 {
+	if length <= 0 || offset < 0 || length-1 > math.MaxInt64-offset || ctx.Err() != nil {
 		return nil
 	}
-	data, err := res.Read(ctx, offset, offset+length-1)
+	// The resource API reserves (0,0) for a whole-resource read.
+	end := max(offset+(length-1), 1)
+	data, err := res.Read(ctx, offset, end)
 	if err != nil {
 		return nil
 	}
-	return data
+	return data[:min(int64(len(data)), length)]
 }

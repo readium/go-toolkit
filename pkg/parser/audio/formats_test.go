@@ -115,9 +115,9 @@ func TestParsePlaylistUnsupported(t *testing.T) {
 	assert.Nil(t, parsePlaylist("log", []byte("rip log, not a playlist")))
 }
 
-func TestPlaylistEntryName(t *testing.T) {
-	assert.Equal(t, "track 01.opus", playlistEntryName("audio/track%2001.opus?x=1"))
-	assert.Equal(t, "track.mp3", playlistEntryName("C:\\music\\track.mp3"))
+func TestPlaylistPathValue(t *testing.T) {
+	assert.Equal(t, "audio/track 01.opus", playlistPathValue("audio/track%2001.opus?x=1"))
+	assert.Equal(t, "C:/music/track.mp3", playlistPathValue("C:\\music\\track.mp3"))
 }
 
 func TestChapterLinkFragmentTime(t *testing.T) {

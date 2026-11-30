@@ -389,9 +389,9 @@ func probeWebMDuration(ctx context.Context, res fetcher.Resource, size int64) fl
 			// Clamp to the available window. This also handles "unknown size"
 			// master elements (a live/streamed Segment), whose declared length
 			// spans the rest of the stream.
-			end := pos + int(length)
-			if length < 0 || end > len(b) {
-				end = len(b)
+			end := len(b)
+			if length >= 0 && length <= int64(len(b)-pos) {
+				end = pos + int(length)
 			}
 			data := b[pos:end]
 			switch id {
@@ -412,7 +412,7 @@ func probeWebMDuration(ctx context.Context, res fetcher.Resource, size int64) fl
 	if duration <= 0 {
 		return 0
 	}
-	return duration * float64(timecodeScale) / 1e9
+	return positiveFinite(duration * (float64(timecodeScale) / 1e9))
 }
 
 // ebmlReadID reads a variable-length EBML element ID, keeping the length marker.
@@ -457,6 +457,9 @@ func ebmlReadSize(b []byte) (int64, int) {
 	value := uint64(b[0] & (mask - 1))
 	for i := 1; i < length; i++ {
 		value = value<<8 | uint64(b[i])
+	}
+	if value == (uint64(1)<<(7*length))-1 {
+		return -1, length // unknown size
 	}
 	return int64(value), length
 }

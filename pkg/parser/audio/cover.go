@@ -4,16 +4,18 @@ import (
 	"bytes"
 	"context"
 	"image"
-	// Register decoders so cover dimensions can be read.
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"net/http"
 
 	"github.com/dhowden/tag"
 	"github.com/readium/go-toolkit/pkg/fetcher"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
 	"github.com/readium/go-toolkit/pkg/pub"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/webp"
 )
 
 // coverHref is the synthetic HREF under which an extracted cover image is served.
@@ -22,38 +24,53 @@ const coverHref = pub.ServiceHrefPrefix + "cover"
 // coverServiceFactory builds a [pub.ServiceFactory] serving the cover image
 // embedded in an audio file's tags. It returns nil when there is no usable
 // cover.
-func coverServiceFactory(pic *tag.Picture) pub.ServiceFactory {
-	if pic == nil || len(pic.Data) == 0 {
+func coverServiceFactory(ctx context.Context, pic *tag.Picture) pub.ServiceFactory {
+	if pic == nil || len(pic.Data) == 0 || len(pic.Data) > maxTagBytes {
 		return nil
 	}
 
-	ext := pic.Ext
-	if ext == "" {
-		ext = "jpg"
-	}
-
+	var cfg image.Config
+	var ext string
 	var mt *mediatype.MediaType
-	if pic.MIMEType != "" {
-		if m, err := mediatype.NewOfString(pic.MIMEType); err == nil {
-			mt = &m
+	var err error
+	r := bytes.NewReader(pic.Data)
+	switch http.DetectContentType(pic.Data) {
+	case "image/jpeg":
+		cfg, err = jpeg.DecodeConfig(r)
+		mt, ext = &mediatype.JPEG, "jpg"
+	case "image/png":
+		cfg, err = png.DecodeConfig(r)
+		mt, ext = &mediatype.PNG, "png"
+	case "image/gif":
+		cfg, err = gif.DecodeConfig(r)
+		mt, ext = &mediatype.GIF, "gif"
+	case "image/webp":
+		cfg, err = webp.DecodeConfig(r)
+		mt, ext = &mediatype.WEBP, "webp"
+	case "image/bmp":
+		cfg, err = bmp.DecodeConfig(r)
+		mt, ext = &mediatype.BMP, "bmp"
+	default:
+		if len(pic.Data) < 16 || string(pic.Data[4:8]) != "ftyp" {
+			return nil
 		}
+		cfg = avifCoverConfig(ctx, pic.Data)
+		mt, ext = &mediatype.AVIF, "avif"
 	}
-	if mt == nil {
-		mt = mediatype.OfExtension(ext)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil
 	}
-
 	link := manifest.Link{
 		Href:      manifest.MustNewHREFFromString(coverHref+"."+ext, false),
 		MediaType: mt,
 		Rels:      manifest.Strings{"cover"},
+		Width:     uint(cfg.Width),
+		Height:    uint(cfg.Height),
 	}
 
-	if cfg, _, err := image.DecodeConfig(bytes.NewReader(pic.Data)); err == nil {
-		link.Width = uint(cfg.Width)
-		link.Height = uint(cfg.Height)
-	}
-
-	data := pic.Data
+	// Clone so a small cover extracted from a larger tag block doesn't keep the
+	// whole tag buffer alive on the publication.
+	data := bytes.Clone(pic.Data)
 	return func(_ pub.Context, _ bool) pub.Service {
 		return coverService{link: link, data: data}
 	}

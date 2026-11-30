@@ -95,9 +95,7 @@ func WithConcurrency(n int) Option {
 // this trades a slightly more expensive parse for a much faster time to first
 // audio. Recommended when the publication is opened once and served many
 // times (e.g. an HTTP streamer in front of remote storage); wasteful for
-// one-shot parsing, and unnecessary for local files. Memory cost is bounded
-// by what probing touched: typically a few blocks per file plus one per
-// chapter.
+// one-shot parsing, and unnecessary for local files. The retained cache has a 64 MiB publication budget.
 func WithRetainedCache() Option {
 	return func(p *AudioParser) { p.retainCache = true }
 }
@@ -106,6 +104,11 @@ func NewParser() AudioParser {
 	return AudioParser{}
 }
 
+// NewRichParser adds best-effort metadata to the reading order. Each track has
+// a 32 MiB probe I/O budget. Individual tags are limited to 8 MiB and chapter
+// sample payloads to 4 MiB per track. Rich tables of contents are limited to
+// 16,384 entries, with a 16 MiB text budget. Tracks remain available for playback
+// when optional metadata exceeds these limits.
 func NewRichParser(opts ...Option) AudioParser {
 	p := AudioParser{rich: true}
 	for _, opt := range opts {
@@ -116,8 +119,11 @@ func NewRichParser(opts ...Option) AudioParser {
 
 // Parse implements PublicationParser
 func (p AudioParser) Parse(ctx context.Context, asset asset.PublicationAsset, fetcher fetcher.Fetcher) (*pub.Builder, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !p.accepts(ctx, asset, fetcher) {
-		return nil, nil
+		return nil, ctx.Err()
 	}
 
 	links, err := fetcher.Links(ctx)
@@ -170,7 +176,10 @@ func (p AudioParser) Parse(ctx context.Context, asset asset.PublicationAsset, fe
 	// When rich parsing is enabled, probe the audio files for durations,
 	// bitrates, embedded metadata, a cover and a table of contents.
 	if p.rich {
-		coverFactory, caches := p.enrich(ctx, fetcher, &man)
+		coverFactory, caches := p.enrich(ctx, fetcher, &man, maxRetainedBytes, maxPublicationText)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if coverFactory != nil {
 			serviceFactories[pub.CoverService_Name] = coverFactory
 		}
@@ -214,7 +223,7 @@ func (p AudioParser) accepts(ctx context.Context, asset asset.PublicationAsset, 
 		if extensions.IsHiddenOrThumbs(path) {
 			continue
 		}
-		if link.MediaType.IsBitmap() {
+		if link.MediaType != nil && link.MediaType.IsBitmap() {
 			continue
 		}
 		fext := filepath.Ext(strings.ToLower(path))
