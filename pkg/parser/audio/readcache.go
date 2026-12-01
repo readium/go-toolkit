@@ -1,8 +1,12 @@
 package audio
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/readium/go-toolkit/pkg/fetcher"
 )
@@ -11,7 +15,14 @@ import (
 // no size is configured. Reads are rounded up to whole blocks so that the many
 // small, overlapping reads performed while probing an audio file coalesce into a
 // few range requests.
-const defaultCacheBlockSize = 256 << 10 // 256 KiB
+const (
+	defaultCacheBlockSize = 256 << 10
+	maxProbeBytes         = 32 << 20 // per resource, including cache read-ahead
+	maxProbeReads         = 64 << 10
+	maxCacheBlocks        = 8192
+)
+
+var errProbeBudget = errors.New("audio metadata probe limit reached")
 
 // readCache wraps a fetcher.Resource and serves reads from fixed-size blocks
 // fetched on demand.
@@ -33,8 +44,11 @@ type readCache struct {
 	blockSize int64
 	retain    bool // Route chapter-sample reads through the cache too, see WithRetainedCache
 
-	mu     sync.RWMutex
-	blocks map[int64][]byte
+	fetched    atomic.Int64
+	reads      atomic.Int64
+	blockCount atomic.Int64
+	mu         sync.RWMutex
+	blocks     map[int64][]byte
 }
 
 func newReadCache(res fetcher.Resource, size, blockSize int64, retain bool) *readCache {
@@ -55,19 +69,39 @@ func (c *readCache) Length(ctx context.Context) (int64, *fetcher.ResourceError) 
 // Read serves the inclusive byte range [start, end] from cached blocks, fetching
 // any missing blocks first.
 func (c *readCache) Read(ctx context.Context, start, end int64) ([]byte, *fetcher.ResourceError) {
-	// Whole-resource reads, or an unknown size, bypass the block cache.
-	if (start == 0 && end == 0) || c.size <= 0 || end < start {
-		return c.Resource.Read(ctx, start, end)
+	if err := ctx.Err(); err != nil {
+		return nil, fetcher.Other(err)
+	}
+	if c.reads.Add(1) > maxProbeReads {
+		return nil, fetcher.Other(errProbeBudget)
+	}
+	if start < 0 || end < start {
+		return nil, fetcher.RangeNotSatisfiable(errors.New("invalid probe range"))
+	}
+	if c.size < 0 {
+		if start == 0 && end == 0 {
+			return nil, fetcher.Other(errProbeBudget)
+		}
+		return c.readSource(ctx, start, end)
 	}
 	if start >= c.size {
 		return []byte{}, nil
+	}
+	if start == 0 && end == 0 {
+		end = c.size - 1
 	}
 	if end >= c.size {
 		end = c.size - 1
 	}
 
+	if end-start+1 > maxProbeBytes {
+		return nil, fetcher.Other(errProbeBudget)
+	}
 	firstBlock := start / c.blockSize
 	lastBlock := end / c.blockSize
+	if lastBlock-firstBlock+1 > maxCacheBlocks {
+		return nil, fetcher.Other(errProbeBudget)
+	}
 	if err := c.fetch(ctx, firstBlock, lastBlock); err != nil {
 		return nil, err
 	}
@@ -88,6 +122,30 @@ func (c *readCache) Read(ctx context.Context, start, end int64) ([]byte, *fetche
 		}
 	}
 	return out, nil
+}
+
+// readSource charges both cache read-ahead and exact chapter reads against
+// the same per-file I/O budget, including when a file has several text tracks.
+func (c *readCache) readSource(ctx context.Context, start, end int64) ([]byte, *fetcher.ResourceError) {
+	if err := ctx.Err(); err != nil {
+		return nil, fetcher.Other(err)
+	}
+	if start < 0 || end < start || end-start >= maxProbeBytes {
+		return nil, fetcher.Other(errProbeBudget)
+	}
+	// The fetcher convention reserves (0,0) for a whole-resource read.
+	end = max(end, 1)
+	n := end - start + 1
+	for {
+		used := c.fetched.Load()
+		if n > maxProbeBytes-used {
+			return nil, fetcher.Other(errProbeBudget)
+		}
+		if c.fetched.CompareAndSwap(used, used+n) {
+			break
+		}
+	}
+	return c.Resource.Read(ctx, start, end)
 }
 
 // cachedSlice returns the bytes for the inclusive range [start, end] if they are
@@ -129,21 +187,26 @@ func (c *readCache) fetch(ctx context.Context, first, last int64) *fetcher.Resou
 		runEnd := b - 1
 
 		off := runStart * c.blockSize
-		endOff := (runEnd+1)*c.blockSize - 1
-		if endOff >= c.size {
-			endOff = c.size - 1
+		lastBase := runEnd * c.blockSize
+		endOff := lastBase + min(c.blockSize-1, c.size-1-lastBase)
+		n := endOff - off + 1
+		if c.blockCount.Add(runEnd-runStart+1) > maxCacheBlocks {
+			return fetcher.Other(errProbeBudget)
 		}
-		data, err := c.Resource.Read(ctx, off, endOff)
+		data, err := c.readSource(ctx, off, endOff)
 		if err != nil {
 			return err
+		}
+		if int64(len(data)) < n {
+			return fetcher.Other(io.ErrUnexpectedEOF)
+		}
+		data = data[:n]
+		if c.retain {
+			data = bytes.Clone(data)
 		}
 		c.mu.Lock()
 		for bi := runStart; bi <= runEnd; bi++ {
 			lo := (bi - runStart) * c.blockSize
-			if lo >= int64(len(data)) {
-				c.blocks[bi] = []byte{}
-				continue
-			}
 			hi := min(lo+c.blockSize, int64(len(data)))
 			c.blocks[bi] = data[lo:hi]
 		}

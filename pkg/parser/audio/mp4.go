@@ -1,8 +1,11 @@
 package audio
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"iter"
+	"math"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -24,188 +27,245 @@ const chapterCoalesceGap = 64 << 10
 // hides the per-request latency of remote sources.
 const defaultChapterReadConcurrency = 8
 
-// probeMP4 extracts the total duration (in seconds) and any embedded chapters
-// from an ISO-BMFF / MP4 container (m4a, m4b, m4p, mp4, …). concurrency bounds
-// the parallel reads used to fetch scattered chapter samples (<= 0 for the
-// default).
-//
-// The duration is read from the movie header (`mvhd`). Chapters are read from a
-// QuickTime/iTunes chapter track: a track whose media handler is `text`, whose
-// samples are length-prefixed UTF strings located in `mdat`, and whose
-// per-sample timing comes from the `stts` table.
-func probeMP4(ctx context.Context, res fetcher.Resource, extractChapters bool, concurrency int) (duration float64, chapters []chapterEntry, err error) {
-	rs := fetcher.NewResourceReadSeeker(res)
-
-	// Total duration from the movie header.
-	if boxes, e := mp4.ExtractBoxWithPayload(rs, nil, mp4.BoxPath{mp4.BoxTypeMoov(), mp4.BoxTypeMvhd()}); e == nil && len(boxes) > 0 {
-		if mvhd, ok := boxes[0].Payload.(*mp4.Mvhd); ok && mvhd.Timescale > 0 {
-			duration = float64(mvhd.GetDuration()) / float64(mvhd.Timescale)
-		}
-	}
-
-	if extractChapters {
-		chapters = extractMP4Chapters(ctx, res, rs, concurrency)
-	}
-	return duration, chapters, nil
+// mp4Box describes a validated half-open payload range. Each child must fit
+// inside its parent. Only the fixed container paths used below are traversed.
+type mp4Box struct {
+	ctx        context.Context
+	res        fetcher.Resource
+	start, end int64
 }
 
-// extractMP4Chapters returns the chapters of an MP4 file, or nil if it has none.
-//
-// A Nero chapter list (`moov/udta/chpl`) is preferred when present: it lives in
-// the movie header, which has already been fetched, so it costs no extra reads.
-// Otherwise it falls back to a QuickTime text chapter track, whose title samples
-// live in `mdat` and may be scattered throughout the file.
-func extractMP4Chapters(ctx context.Context, res fetcher.Resource, rs *fetcher.ResourceReadSeeker, concurrency int) []chapterEntry {
-	if chapters := extractNeroChapters(ctx, res, rs); len(chapters) > 0 {
-		return chapters
+func (box mp4Box) children() iter.Seq2[string, mp4Box] {
+	return func(yield func(string, mp4Box) bool) {
+		for off := box.start; box.end-off >= 8; {
+			header := readRange(box.ctx, box.res, off, min(int64(16), box.end-off))
+			if len(header) < 8 {
+				return
+			}
+			n := uint64(binary.BigEndian.Uint32(header))
+			headerSize := int64(8)
+			switch n {
+			case 0:
+				n = uint64(box.end - off)
+			case 1:
+				if len(header) < 16 {
+					return
+				}
+				n = binary.BigEndian.Uint64(header[8:])
+				headerSize = 16
+			}
+			if n < uint64(headerSize) || n > uint64(box.end-off) {
+				return
+			}
+			end := off + int64(n)
+			child := mp4Box{ctx: box.ctx, res: box.res, start: off + headerSize, end: end}
+			if !yield(string(header[4:8]), child) {
+				return
+			}
+			off = end
+		}
 	}
+}
 
-	traks, err := mp4.ExtractBox(rs, nil, mp4.BoxPath{mp4.BoxTypeMoov(), mp4.BoxTypeTrak()})
-	if err != nil {
+func (box mp4Box) child(name string) mp4Box {
+	for typ, child := range box.children() {
+		if typ == name {
+			return child
+		}
+	}
+	return mp4Box{}
+}
+
+func (box mp4Box) payload(limit int64) []byte {
+	n := box.end - box.start
+	if n <= 0 || n > limit {
+		return nil
+	}
+	b := readRange(box.ctx, box.res, box.start, n)
+	if int64(len(b)) != n {
+		return nil
+	}
+	return b
+}
+
+func (box mp4Box) decode(dst mp4.IBox, limit int64) bool {
+	b := box.child(dst.GetType().String()).payload(limit)
+	if len(b) == 0 {
+		return false
+	}
+	_, err := mp4.Unmarshal(bytes.NewReader(b), uint64(len(b)), dst, mp4.Context{})
+	return err == nil
+}
+
+func probeMP4(ctx context.Context, res fetcher.Resource, size int64, extractChapters bool, concurrency int) (float64, []chapterEntry) {
+	end := size
+	if end < 0 {
+		end = math.MaxInt64
+	}
+	root := mp4Box{ctx: ctx, res: res, end: end}
+	moov := root.child("moov")
+	var mvhd mp4.Mvhd
+	var duration float64
+	if moov.decode(&mvhd, 256) && mvhd.Timescale > 0 {
+		duration = float64(mvhd.GetDuration()) / float64(mvhd.Timescale)
+	}
+	if !extractChapters {
+		return duration, nil
+	}
+	// A Nero list holds up to 255 titles with one-byte lengths.
+	if chapters := parseNeroChapters(moov.child("udta").child("chpl").payload(128 << 10)); len(chapters) > 0 {
+		return duration, chapters
+	}
+	// Movie metadata has explicit box bounds. External sample offsets also
+	// require the resource length before they can be validated.
+	if size < 0 {
+		return duration, nil
+	}
+	for typ, trak := range moov.children() {
+		if typ != "trak" {
+			continue
+		}
+		if chapters := chapterTrack(trak, size, concurrency); len(chapters) > 0 {
+			return duration, chapters
+		}
+	}
+	return duration, nil
+}
+
+const maxChapterBytes = 4 << 20 // total sample payload per track
+
+func chapterTrack(trak mp4Box, fileSize int64, concurrency int) []chapterEntry {
+	mdia := trak.child("mdia")
+	var hdlr mp4.Hdlr
+	var mdhd mp4.Mdhd
+	if !mdia.decode(&hdlr, 4096) || string(hdlr.HandlerType[:]) != "text" || !mdia.decode(&mdhd, 128) || mdhd.Timescale == 0 {
 		return nil
 	}
 
-	for _, trak := range traks {
-		// Only consider tracks whose media handler is "text" (chapter tracks).
-		hdlrs, err := mp4.ExtractBoxWithPayload(rs, trak, mp4.BoxPath{mp4.BoxTypeMdia(), mp4.BoxTypeHdlr()})
-		if err != nil || len(hdlrs) == 0 {
-			continue
-		}
-		hdlr, ok := hdlrs[0].Payload.(*mp4.Hdlr)
-		if !ok || string(hdlr.HandlerType[:]) != "text" {
-			continue
-		}
-
-		// Media timescale, used to convert sample durations to seconds.
-		timescale := uint32(0)
-		if mdhds, err := mp4.ExtractBoxWithPayload(rs, trak, mp4.BoxPath{mp4.BoxTypeMdia(), mp4.BoxTypeMdhd()}); err == nil && len(mdhds) > 0 {
-			if mdhd, ok := mdhds[0].Payload.(*mp4.Mdhd); ok {
-				timescale = mdhd.Timescale
-			}
-		}
-		if timescale == 0 {
-			continue
-		}
-
-		stblPath := mp4.BoxPath{mp4.BoxTypeMdia(), mp4.BoxTypeMinf(), mp4.BoxTypeStbl()}
-
-		// Sample durations (stts) -> cumulative start times.
-		var sampleDeltas []uint32
-		if boxes, err := mp4.ExtractBoxWithPayload(rs, trak, append(stblPath, mp4.BoxTypeStts())); err == nil && len(boxes) > 0 {
-			if stts, ok := boxes[0].Payload.(*mp4.Stts); ok {
-				for _, e := range stts.Entries {
-					for i := uint32(0); i < e.SampleCount; i++ {
-						sampleDeltas = append(sampleDeltas, e.SampleDelta)
-					}
-				}
-			}
-		}
-
-		// Sample sizes (stsz).
-		var sampleSizes []uint32
-		if boxes, err := mp4.ExtractBoxWithPayload(rs, trak, append(stblPath, mp4.BoxTypeStsz())); err == nil && len(boxes) > 0 {
-			if stsz, ok := boxes[0].Payload.(*mp4.Stsz); ok {
-				if stsz.SampleSize != 0 {
-					sampleSizes = make([]uint32, stsz.SampleCount)
-					for i := range sampleSizes {
-						sampleSizes[i] = stsz.SampleSize
-					}
-				} else {
-					sampleSizes = stsz.EntrySize
-				}
-			}
-		}
-
-		// Chunk offsets (stco / co64).
-		var chunkOffsets []uint64
-		if boxes, err := mp4.ExtractBoxWithPayload(rs, trak, append(stblPath, mp4.BoxTypeStco())); err == nil && len(boxes) > 0 {
-			if stco, ok := boxes[0].Payload.(*mp4.Stco); ok {
-				for _, o := range stco.ChunkOffset {
-					chunkOffsets = append(chunkOffsets, uint64(o))
-				}
-			}
-		}
-		if len(chunkOffsets) == 0 {
-			if boxes, err := mp4.ExtractBoxWithPayload(rs, trak, append(stblPath, mp4.BoxTypeCo64())); err == nil && len(boxes) > 0 {
-				if co64, ok := boxes[0].Payload.(*mp4.Co64); ok {
-					chunkOffsets = co64.ChunkOffset
-				}
-			}
-		}
-
-		// Samples-to-chunk mapping (stsc).
-		var stscEntries []mp4.StscEntry
-		if boxes, err := mp4.ExtractBoxWithPayload(rs, trak, append(stblPath, mp4.BoxTypeStsc())); err == nil && len(boxes) > 0 {
-			if stsc, ok := boxes[0].Payload.(*mp4.Stsc); ok {
-				stscEntries = stsc.Entries
-			}
-		}
-
-		offsets := sampleOffsets(sampleSizes, chunkOffsets, stscEntries)
-		if len(offsets) == 0 {
-			continue
-		}
-
-		// Per-sample start time, in sample (time) order.
-		starts := make([]float64, len(offsets))
-		var cumulative uint64
-		for i := range offsets {
-			starts[i] = float64(cumulative) / float64(timescale)
-			if i < len(sampleDeltas) {
-				cumulative += uint64(sampleDeltas[i])
-			}
-		}
-
-		titles := readChapterTitles(ctx, res, offsets, sampleSizes, concurrency)
-
-		chapters := make([]chapterEntry, 0, len(offsets))
-		for i := range offsets {
-			if titles[i] == "" {
-				continue
-			}
-			chapters = append(chapters, chapterEntry{Title: titles[i], Start: starts[i]})
-		}
-		if len(chapters) > 0 {
-			return chapters
-		}
+	stbl := mdia.child("minf").child("stbl")
+	var sz mp4.Stsz
+	if !stbl.decode(&sz, 12+4*maxChapters) {
+		return nil
 	}
-	return nil
-}
-
-// sampleOffsets resolves the absolute byte offset of every sample from the
-// sample-size, chunk-offset and sample-to-chunk tables.
-func sampleOffsets(sampleSizes []uint32, chunkOffsets []uint64, stsc []mp4.StscEntry) []uint64 {
-	if len(sampleSizes) == 0 || len(chunkOffsets) == 0 {
+	sizes := chapterSampleSizes(sz)
+	if len(sizes) == 0 {
+		return nil
+	}
+	var stts mp4.Stts
+	if !stbl.decode(&stts, 8+8*maxChapters) {
+		return nil
+	}
+	starts := chapterStarts(stts.Entries, len(sizes), mdhd.Timescale)
+	if len(starts) == 0 {
 		return nil
 	}
 
-	// Expand stsc into a "samples per chunk" value for each chunk.
-	samplesPerChunk := make([]uint32, len(chunkOffsets))
-	for ci := range chunkOffsets {
-		chunkNum := uint32(ci) + 1
-		spc := uint32(1)
-		for _, e := range stsc {
-			if chunkNum >= e.FirstChunk {
-				spc = e.SamplesPerChunk
-			} else {
-				break
-			}
+	var chunks []uint64
+	var stco mp4.Stco
+	if stbl.decode(&stco, 8+4*maxChapters) {
+		for _, off := range stco.ChunkOffset {
+			chunks = append(chunks, uint64(off))
 		}
-		samplesPerChunk[ci] = spc
+	} else {
+		var co64 mp4.Co64
+		if !stbl.decode(&co64, 8+8*maxChapters) {
+			return nil
+		}
+		chunks = co64.ChunkOffset
 	}
+	var stsc mp4.Stsc
+	if !stbl.decode(&stsc, 8+12*maxChapters) {
+		return nil
+	}
+	offsets := sampleOffsets(sizes, chunks, stsc.Entries, uint64(fileSize))
+	if len(offsets) != len(sizes) {
+		return nil
+	}
+	titles := readChapterTitles(trak.ctx, trak.res, offsets, sizes, concurrency)
+	var chapters []chapterEntry
+	for i, title := range titles {
+		if title != "" {
+			chapters = append(chapters, chapterEntry{Title: title, Start: starts[i]})
+		}
+	}
+	return chapters
+}
 
-	offsets := make([]uint64, 0, len(sampleSizes))
-	si := 0
-	for ci, chunkOff := range chunkOffsets {
-		off := chunkOff
-		for j := uint32(0); j < samplesPerChunk[ci] && si < len(sampleSizes); j++ {
+func chapterSampleSizes(sz mp4.Stsz) []uint32 {
+	if sz.SampleCount == 0 || sz.SampleCount > maxChapters {
+		return nil
+	}
+	if sz.SampleSize == 0 {
+		if len(sz.EntrySize) != int(sz.SampleCount) {
+			return nil
+		}
+		return sz.EntrySize
+	}
+	if uint64(sz.SampleSize)*uint64(sz.SampleCount) > maxChapterBytes {
+		return nil
+	}
+	sizes := make([]uint32, sz.SampleCount)
+	for i := range sizes {
+		sizes[i] = sz.SampleSize
+	}
+	return sizes
+}
+
+func chapterStarts(entries []mp4.SttsEntry, count int, timescale uint32) []float64 {
+	if count <= 0 || count > maxChapters || timescale == 0 {
+		return nil
+	}
+	starts := make([]float64, 0, count)
+	var ticks uint64
+	for _, e := range entries {
+		if e.SampleCount > uint32(count-len(starts)) {
+			return nil
+		}
+		for range e.SampleCount {
+			starts = append(starts, float64(ticks)/float64(timescale))
+			ticks += uint64(e.SampleDelta)
+		}
+	}
+	if len(starts) != count {
+		return nil
+	}
+	return starts
+}
+
+// sampleOffsets walks both tables once, checking every sample against the
+// resource and the aggregate title budget before any title reads are issued.
+func sampleOffsets(sizes []uint32, chunks []uint64, mapping []mp4.StscEntry, fileSize uint64) []uint64 {
+	if len(mapping) == 0 || mapping[0].FirstChunk != 1 || len(sizes) > maxChapters {
+		return nil
+	}
+	for i, e := range mapping {
+		if uint64(e.FirstChunk) > uint64(len(chunks)) || e.SamplesPerChunk == 0 || (i > 0 && e.FirstChunk <= mapping[i-1].FirstChunk) {
+			return nil
+		}
+	}
+	offsets := make([]uint64, 0, len(sizes))
+	total := uint64(0)
+	group := 0
+	for i, off := range chunks {
+		if group+1 < len(mapping) && mapping[group+1].FirstChunk == uint32(i+1) {
+			group++
+		}
+		n := mapping[group].SamplesPerChunk
+		if uint64(n) > uint64(len(sizes)-len(offsets)) {
+			return nil
+		}
+		for range n {
+			size := uint64(sizes[len(offsets)])
+			if size > maxChapterBytes-total || off > fileSize || size > fileSize-off {
+				return nil
+			}
 			offsets = append(offsets, off)
-			off += uint64(sampleSizes[si])
-			si++
+			off += size
+			total += size
 		}
-		if si >= len(sampleSizes) {
-			break
-		}
+	}
+	if len(offsets) != len(sizes) {
+		return nil
 	}
 	return offsets
 }
@@ -229,16 +289,18 @@ func readChapterTitles(ctx context.Context, res fetcher.Resource, offsets []uint
 
 	// Underlying resource for exact reads, plus the cache (if any) to reuse.
 	var cache *readCache
-	raw := res
+	read := res.Read
 	if rc, ok := res.(*readCache); ok {
 		cache = rc
-		raw = rc.Resource
+		read = rc.readSource
 	}
 
 	// Process samples in offset order so neighbours can be coalesced.
-	order := make([]int, len(offsets))
-	for i := range order {
-		order[i] = i
+	order := make([]int, 0, len(offsets))
+	for i := range offsets {
+		if sizes[i] >= 2 {
+			order = append(order, i)
+		}
 	}
 	sort.Slice(order, func(a, b int) bool { return offsets[order[a]] < offsets[order[b]] })
 
@@ -248,14 +310,19 @@ func readChapterTitles(ctx context.Context, res fetcher.Resource, offsets []uint
 		lo, hi int64
 	}
 	var runs []sampleRun
+	gapBudget := uint64(maxChapterBytes)
 	for i := 0; i < len(order); {
 		runStart := offsets[order[i]]
 		runEnd := runStart + uint64(sizes[order[i]]) // exclusive
 		j := i + 1
 		for j < len(order) {
 			off := offsets[order[j]]
-			if off > runEnd+chapterCoalesceGap {
-				break
+			if off > runEnd {
+				gap := off - runEnd
+				if gap > chapterCoalesceGap || gap > gapBudget {
+					break
+				}
+				gapBudget -= gap
 			}
 			if e := off + uint64(sizes[order[j]]); e > runEnd {
 				runEnd = e
@@ -266,29 +333,94 @@ func readChapterTitles(ctx context.Context, res fetcher.Resource, offsets []uint
 		i = j
 	}
 
+	// Decide cache hits, exact-read admission, and optional block read-ahead in
+	// run order before launching workers so the probe budget never makes the
+	// extracted chapter list depend on goroutine scheduling, and speculative
+	// block caching for WithRetainedCache cannot starve exact chapter reads.
+	type plannedRun struct {
+		sampleRun
+		cached   []byte
+		useCache bool
+	}
+	planned := make([]plannedRun, 0, len(runs))
+	if cache == nil {
+		for _, run := range runs {
+			planned = append(planned, plannedRun{sampleRun: run})
+		}
+	} else {
+		avail := max(int64(maxProbeBytes)-cache.fetched.Load(), 0)
+		var exactTotal int64
+		for _, run := range runs {
+			if b, hit := cache.cachedSlice(run.lo, run.hi); hit {
+				planned = append(planned, plannedRun{sampleRun: run, cached: b})
+				continue
+			}
+			exact := max(run.hi, 1) - run.lo + 1
+			if exact > avail-exactTotal {
+				break
+			}
+			exactTotal += exact
+			planned = append(planned, plannedRun{sampleRun: run})
+		}
+		if cache.retain && cache.size > 0 {
+			extraAvail := avail - exactTotal
+			blocksLeft := int64(maxCacheBlocks) - cache.blockCount.Load()
+			for i := range planned {
+				if planned[i].cached != nil {
+					continue
+				}
+				lo := planned[i].lo
+				hi := min(planned[i].hi, cache.size-1)
+				if lo >= cache.size || hi < lo {
+					continue
+				}
+				firstBlock := lo / cache.blockSize
+				lastBlock := hi / cache.blockSize
+				numBlocks := lastBlock - firstBlock + 1
+				if numBlocks > blocksLeft {
+					continue
+				}
+				off := firstBlock * cache.blockSize
+				lastBase := lastBlock * cache.blockSize
+				endOff := lastBase + min(cache.blockSize-1, cache.size-1-lastBase)
+				blockBytes := max(endOff, 1) - off + 1
+				exact := max(planned[i].hi, 1) - planned[i].lo + 1
+				extra := max(blockBytes-exact, 0)
+				if extra > extraAvail {
+					continue
+				}
+				extraAvail -= extra
+				blocksLeft -= numBlocks
+				planned[i].useCache = true
+			}
+		}
+	}
+
 	// Fetch the runs concurrently: titles are often interleaved with the audio,
 	// one run per chapter, and sequential round trips would dominate the open
 	// time on remote sources. Each goroutine writes to distinct title indexes.
 	var g errgroup.Group
 	g.SetLimit(concurrency)
-	for _, run := range runs {
+	for _, run := range planned {
+		if ctx.Err() != nil {
+			break
+		}
 		g.Go(func() error {
-			var data []byte
-			if cache != nil {
-				if b, hit := cache.cachedSlice(run.lo, run.hi); hit {
+			if ctx.Err() != nil {
+				return nil
+			}
+			data := run.cached
+			if data == nil && run.useCache {
+				// The cache is being retained for serving the publication:
+				// pull whole blocks through it (costing up to a block of
+				// extra transfer per run) so the ranges a browser requests
+				// around each chapter are later served from memory.
+				if b, err := cache.Read(ctx, run.lo, run.hi); err == nil {
 					data = b
-				} else if cache.retain {
-					// The cache is being retained for serving the publication:
-					// pull whole blocks through it (costing up to a block of
-					// extra transfer per run) so the ranges a browser requests
-					// around each chapter are later served from memory.
-					if b, err := cache.Read(ctx, run.lo, run.hi); err == nil {
-						data = b
-					}
 				}
 			}
 			if data == nil {
-				if b, err := raw.Read(ctx, run.lo, run.hi); err == nil {
+				if b, err := read(ctx, run.lo, run.hi); err == nil {
 					data = b
 				}
 			}
@@ -320,22 +452,6 @@ func decodeChapterTitle(sample []byte) string {
 		textLen = len(sample) - 2
 	}
 	return decodeText(sample[2 : 2+textLen])
-}
-
-// extractNeroChapters reads a Nero chapter list (`moov/udta/chpl`) when present.
-// The box lives in the movie header (already fetched), so this costs no extra
-// reads. Returns nil when there is no chpl box.
-func extractNeroChapters(ctx context.Context, res fetcher.Resource, rs *fetcher.ResourceReadSeeker) []chapterEntry {
-	boxes, err := mp4.ExtractBox(rs, nil, mp4.BoxPath{mp4.BoxTypeMoov(), mp4.BoxTypeUdta(), mp4.StrToBoxType("chpl")})
-	if err != nil || len(boxes) == 0 {
-		return nil
-	}
-	info := boxes[0]
-	data, rerr := res.Read(ctx, int64(info.Offset+info.HeaderSize), int64(info.Offset+info.Size)-1)
-	if rerr != nil {
-		return nil
-	}
-	return parseNeroChapters(data)
 }
 
 // parseNeroChapters parses a Nero `chpl` box payload: a FullBox header, an

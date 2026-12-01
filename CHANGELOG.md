@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 **Warning:** Features marked as *alpha* may change or be removed in a future release without notice. Use with caution.
 
+## [Unreleased]
+
+### Added
+
+- The rich audiobook parser reads explicit author, narrator, publisher, subtitle, description and sort-title fields from iTunes MP4 tags. It records the iTunes album ID as an alternate publication identifier and associates an artist or composer ID with the matching author
+
+### Changed
+
+- The rich audiobook parser reads up to 32 MiB per track for metadata, including chapter titles. It limits tables of contents to 16,384 entries and 16 MiB of track and chapter text, skipping playlists and per-track chapter lists that exceed the entry limit, and caps the cache kept by `audio.WithRetainedCache()` at 64 MiB per publication. Tracks remain playable when optional metadata exceeds these limits
+- The audiobook cover service identifies embedded JPEG, PNG, GIF, WebP, BMP and still-image AVIF covers from their contents. It uses the detected format and dimensions for the cover link and skips unsupported formats and invalid image headers
+
+### Fixed
+
+- The audiobook parser checks tag lengths, MP4 box boundaries and chapter sample offsets before reading them. It also handles cached reads and streams past the end of a track and omits non-finite durations and bitrates from the manifest
+- Audiobook playlists resolve track paths relative to the playlist and use a bare filename as a fallback only when it identifies one track. Sparse PLS indexes and deeply nested XSPF playlists have bounded parsing costs
+- Cancelling an audiobook parse now stops metadata reads and prevents further tracks from being scheduled
+- The audiobook and image parsers handle archive entries with a missing media type without panicking
+
 ## [0.17.1] - 2026-11-26
 
 ### Added

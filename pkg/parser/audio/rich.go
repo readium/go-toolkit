@@ -25,81 +25,83 @@ const defaultProbeConcurrency = 8
 // contents. It mutates m in place and returns a cover service factory (or nil
 // when no cover was found), plus — when the parser retains probe caches — the
 // per-HREF caches to attach to the publication.
-func (p AudioParser) enrich(ctx context.Context, fetch fetcher.Fetcher, m *manifest.Manifest) (pub.ServiceFactory, map[string]*retainedCache) {
+func (p AudioParser) enrich(ctx context.Context, fetch fetcher.Fetcher, m *manifest.Manifest, cacheLeft int64, textLeft int) (pub.ServiceFactory, map[string]*retainedCache) {
 	var firstTags *audioTags
 	var totalDuration float64
 	var embeddedChapters manifest.LinkList
 
 	readingOrder := m.ReadingOrder
 
-	// Acquire all resource handles serially: Get is cheap, but not guaranteed to
-	// be safe for concurrent use (e.g. FileFetcher tracks handles in a shared
-	// slice). The expensive part — reading each file — is then parallelized.
-	resources := make([]fetcher.Resource, len(readingOrder))
-	for i := range readingOrder {
-		resources[i] = fetch.Get(ctx, readingOrder[i])
-	}
-
-	// Probe files concurrently, bounded by the configured concurrency. Reading
-	// distinct resources in parallel is safe for the file and archive fetchers,
-	// and hides per-file round-trip latency on remote sources.
 	concurrency := p.concurrency
 	if concurrency <= 0 {
 		concurrency = defaultProbeConcurrency
 	}
-	probed := make([]probedItem, len(readingOrder))
-	var g errgroup.Group
-	g.SetLimit(concurrency)
-	extractChapters := !p.skipEmbeddedChapters
-	blockSize := int64(p.cacheBlockSize)
-	for i := range readingOrder {
-		i, link, res := i, readingOrder[i], resources[i]
-		g.Go(func() error {
-			probed[i] = probeReadingOrderItem(ctx, res, link, extractChapters, blockSize, concurrency, p.retainCache)
-			return nil
-		})
-	}
-	_ = g.Wait()
-
-	// Combine the results in reading order so the output is deterministic.
 	var caches map[string]*retainedCache
-	for i := range readingOrder {
-		link := readingOrder[i]
-		p := probed[i]
-
-		if p.cache != nil {
-			if caches == nil {
-				caches = make(map[string]*retainedCache, len(readingOrder))
+	// Merge bounded batches in reading order. This also makes admission to the
+	// publication-wide budgets deterministic regardless of worker completion order.
+	for begin := 0; begin < len(readingOrder) && ctx.Err() == nil; {
+		count := min(concurrency, len(readingOrder)-begin)
+		items := make([]probedItem, count)
+		var g errgroup.Group
+		for j := range items {
+			if ctx.Err() != nil {
+				break
 			}
-			caches[link.Href.String()] = p.cache
+			i := begin + j
+			link := readingOrder[i]
+			res := fetch.Get(ctx, link) // Fetchers may require serial Get calls.
+			g.Go(func() error {
+				items[j] = p.probeItem(ctx, res, link, i == 0, concurrency, p.retainCache && cacheLeft > 0)
+				return nil
+			})
 		}
-
-		if p.probe.Duration > 0 {
-			link.Duration = p.probe.Duration
-			totalDuration += p.probe.Duration
+		_ = g.Wait()
+		for j, item := range items {
+			i := begin + j
+			link := &readingOrder[i]
+			if i == 0 {
+				firstTags = item.tags
+			}
+			if len(item.title) <= textLeft && item.title != "" {
+				link.Title = item.title
+				textLeft -= len(item.title)
+			}
+			if item.probe.Duration > 0 {
+				link.Duration = item.probe.Duration
+				totalDuration += link.Duration
+			}
+			if item.probe.Bitrate > 0 {
+				link.Bitrate = item.probe.Bitrate
+			}
+			hrefLen := len(link.Href.String())
+			for _, ch := range item.probe.Chapters {
+				cost := len(ch.Title) + hrefLen
+				if len(embeddedChapters) >= maxChapters || cost > textLeft {
+					break
+				}
+				embeddedChapters = append(embeddedChapters, chapterLink(*link, ch.Title, ch.Start))
+				textLeft -= cost
+			}
+			if item.cache != nil && item.cacheBytes <= cacheLeft {
+				if caches == nil {
+					caches = make(map[string]*retainedCache)
+				}
+				caches[link.Href.String()] = item.cache
+				cacheLeft -= item.cacheBytes
+			}
 		}
-		if p.probe.Bitrate > 0 {
-			link.Bitrate = p.probe.Bitrate
-		}
-		if p.tags != nil && p.tags.Title != "" {
-			link.Title = p.tags.Title
-		}
-		if len(p.probe.Chapters) > 0 {
-			embeddedChapters = append(embeddedChapters, chaptersToLinks(p.probe.Chapters, link)...)
-		}
-
-		readingOrder[i] = link
-		if i == 0 {
-			firstTags = p.tags
-		}
+		begin += count
 	}
 	m.ReadingOrder = readingOrder
 
-	if totalDuration > 0 {
+	if positiveFinite(totalDuration) > 0 {
 		d := totalDuration
 		m.Metadata.Duration = &d
 	}
 
+	if ctx.Err() != nil {
+		return nil, nil
+	}
 	applyTagsToMetadata(&m.Metadata, firstTags)
 
 	// Table of contents priority: a playlist file wins over embedded chapters,
@@ -113,19 +115,27 @@ func (p AudioParser) enrich(ctx context.Context, fetch fetcher.Fetcher, m *manif
 	}
 
 	if firstTags != nil {
-		return coverServiceFactory(firstTags.Picture), caches
+		return coverServiceFactory(ctx, firstTags.Picture), caches
 	}
 	return nil, caches
 }
 
-// probedItem is the per-file result of the parallel probing pass.
+const (
+	maxRetainedBytes   = 64 << 20 // cached audio blocks per publication
+	maxPublicationText = 16 << 20 // retained track and chapter text
+	maxChapters        = 16_384
+)
+
+// probedItem retains full publication tags only for the first track.
 type probedItem struct {
-	tags  *audioTags
-	probe probeResult
-	cache *retainedCache // Blocks fetched while probing, when retention is enabled
+	title      string
+	cacheBytes int64
+	tags       *audioTags
+	probe      probeResult
+	cache      *retainedCache // Blocks fetched while probing, when retention is enabled
 }
 
-// probeReadingOrderItem reads the tags and probes the duration/bitrate/chapters
+// probeItem reads the tags and probes the duration/bitrate/chapters
 // of a single reading-order resource, always releasing the resource handle.
 // concurrency bounds the parallel reads used within the file (e.g. fetching
 // scattered chapter samples).
@@ -134,14 +144,34 @@ type probedItem struct {
 // passes — which perform many small, overlapping reads of the header region —
 // coalesce into a handful of range requests rather than one request each. This
 // matters most for remote sources (HTTP, S3) and ZIP archives.
-func probeReadingOrderItem(ctx context.Context, res fetcher.Resource, link manifest.Link, extractChapters bool, blockSize int64, concurrency int, retain bool) probedItem {
+func (p AudioParser) probeItem(ctx context.Context, res fetcher.Resource, link manifest.Link, first bool, concurrency int, retain bool) probedItem {
 	defer res.Close()
-	size, _ := res.Length(ctx)
-	cached := newReadCache(res, size, blockSize, retain)
-	tags := readAudioTags(cached)
-	item := probedItem{tags: tags, probe: probeAudioFile(ctx, cached, link, tags, extractChapters, concurrency)}
+	if ctx.Err() != nil {
+		return probedItem{}
+	}
+	size, err := res.Length(ctx)
+	if err != nil {
+		size = -1
+	}
+	if size == 0 {
+		return probedItem{}
+	}
+	cached := newReadCache(res, size, int64(p.cacheBlockSize), retain)
+	tags := readAudioTags(ctx, cached, size)
+	item := probedItem{probe: probeAudioFile(ctx, cached, size, link, tags, !p.skipEmbeddedChapters, concurrency)}
+	if tags != nil {
+		item.title = strings.Clone(tags.Title)
+		if first {
+			tags.Raw = nil
+			item.tags = tags
+		}
+	}
 	if retain {
 		item.cache = cached.snapshot()
+		if item.cache != nil {
+			// Include storage for map entries, significant at small block sizes.
+			item.cacheBytes = cached.fetched.Load() + 64*int64(len(item.cache.blocks)) + 256
+		}
 	}
 	return item
 }
@@ -156,7 +186,8 @@ func playlistTOC(ctx context.Context, fetch fetcher.Fetcher, readingOrder manife
 
 	playlists := make(manifest.LinkList, 0)
 	for _, l := range links {
-		if _, ok := allowed_extensions_audio_extra[linkExtension(l)]; ok {
+		switch linkExtension(l) {
+		case "pls", "m3u", "m3u8", "cue", "xspf":
 			playlists = append(playlists, l)
 		}
 	}
@@ -164,7 +195,14 @@ func playlistTOC(ctx context.Context, fetch fetcher.Fetcher, readingOrder manife
 		return playlists[i].Href.String() < playlists[j].Href.String()
 	})
 
+	if len(playlists) == 0 {
+		return nil
+	}
+	tracks := indexPlaylistTracks(readingOrder)
 	for _, l := range playlists {
+		if ctx.Err() != nil {
+			return nil
+		}
 		content := readResource(ctx, fetch, l)
 		if content == nil {
 			continue
@@ -173,7 +211,7 @@ func playlistTOC(ctx context.Context, fetch fetcher.Fetcher, readingOrder manife
 		if len(entries) == 0 {
 			continue
 		}
-		if toc := playlistEntriesToTOC(entries, readingOrder); len(toc) > 0 {
+		if toc := tracks.toc(entries, l.URL(nil, nil).Path()); len(toc) > 0 {
 			return toc
 		}
 	}
@@ -199,42 +237,69 @@ func readResource(ctx context.Context, fetch fetcher.Fetcher, link manifest.Link
 	return content
 }
 
-// playlistEntriesToTOC maps playlist entries onto reading-order resources by
-// matching file names, producing one TOC link per resolvable entry.
-func playlistEntriesToTOC(entries []playlistEntry, readingOrder manifest.LinkList) manifest.LinkList {
-	byName := make(map[string]manifest.Link, len(readingOrder))
-	for _, l := range readingOrder {
-		byName[strings.ToLower(l.URL(nil, nil).Filename())] = l
-	}
+type playlistTracks struct {
+	order          manifest.LinkList
+	byPath, byName map[string]int
+}
 
-	toc := make(manifest.LinkList, 0, len(entries))
+func indexPlaylistTracks(readingOrder manifest.LinkList) playlistTracks {
+	tracks := playlistTracks{order: readingOrder, byPath: make(map[string]int, len(readingOrder)), byName: make(map[string]int, len(readingOrder))}
+	for i, l := range readingOrder {
+		u := l.URL(nil, nil)
+		tracks.byPath[path.Clean(u.Path())] = i
+		name := strings.ToLower(u.Filename())
+		if _, exists := tracks.byName[name]; exists {
+			tracks.byName[name] = -1
+		} else {
+			tracks.byName[name] = i
+		}
+	}
+	return tracks
+}
+
+// Resolve relative to the playlist first. A unique basename also resolves
+// tracks in playlists exported with machine-specific directories.
+func (tracks playlistTracks) toc(entries []playlistEntry, playlistPath string) manifest.LinkList {
+	var toc manifest.LinkList
+	textLeft := maxPublicationText
 	for _, e := range entries {
-		name := playlistEntryName(e.Path)
-		l, ok := byName[name]
+		p := playlistPathValue(e.Path)
+		resolved := path.Clean(p)
+		if !path.IsAbs(p) {
+			resolved = path.Join(path.Dir(playlistPath), p)
+		}
+		i, ok := tracks.byPath[resolved]
 		if !ok {
+			i, ok = tracks.byName[strings.ToLower(path.Base(p))]
+		}
+		if !ok || i < 0 {
 			continue
 		}
+		l := tracks.order[i]
 		title := e.Title
 		if title == "" {
 			title = l.Title
 		}
+		cost := len(l.Href.String()) + len(title)
+		if len(toc) >= maxChapters || cost > textLeft {
+			break
+		}
+		textLeft -= cost
 		toc = append(toc, chapterLink(l, title, e.Start))
 	}
 	return toc
 }
 
-// playlistEntryName extracts the lower-cased file name from a playlist entry
-// path, ignoring any query string and decoding percent-escapes.
-func playlistEntryName(p string) string {
+// playlistPathValue decodes playlist paths, including Windows separators.
+func playlistPathValue(p string) string {
 	p = strings.ReplaceAll(p, "\\", "/")
 	if i := strings.IndexAny(p, "?#"); i >= 0 {
 		p = p[:i]
 	}
-	base := path.Base(p)
-	if decoded, err := url.PathUnescape(base); err == nil {
-		base = decoded
+	if decoded, err := url.PathUnescape(p); err == nil {
+		p = decoded
 	}
-	return strings.ToLower(base)
+	return p
 }
 
 // perFileTOC builds a flat table of contents with one entry per reading-order
@@ -255,12 +320,18 @@ func perFileTOC(readingOrder manifest.LinkList) manifest.LinkList {
 		return nil
 	}
 
-	toc := make(manifest.LinkList, 0, len(readingOrder))
+	toc := make(manifest.LinkList, 0, min(len(readingOrder), maxChapters))
+	left := maxPublicationText
 	for _, l := range readingOrder {
 		title := l.Title
 		if title == "" {
 			title = l.URL(nil, nil).Filename()
 		}
+		cost := len(title) + len(l.Href.String())
+		if len(toc) >= maxChapters || cost > left {
+			break
+		}
+		left -= cost
 		toc = append(toc, chapterLink(l, title, 0))
 	}
 	return toc
