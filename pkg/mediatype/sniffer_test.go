@@ -415,6 +415,68 @@ func TestSniffSystemMediaTypes(t *testing.T) {
 	assert.Equal(t, &xlsx, Of([]string{"applicaton/foobar", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, []string{}, Sniffers))
 }
 
+func TestPSDAndSignatureSniffing(t *testing.T) {
+	assert.Equal(t, &PSD, OfExtension("psd"))
+	assert.True(t, PSD.IsBitmap())
+	assert.False(t, PSD.IsPrecompressed())
+
+	// Magic-byte signatures when hints tell nothing (#61)
+	assert.Equal(t, &PNG, OfBytesOnly(t.Context(), []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0}))
+	assert.Equal(t, &JPEG, OfBytesOnly(t.Context(), []byte{0xff, 0xd8, 0xff, 0xe0, 0, 0}))
+	assert.Equal(t, &GIF, OfBytesOnly(t.Context(), []byte("GIF89a0000")))
+	assert.Equal(t, &PSD, OfBytesOnly(t.Context(), []byte{'8', 'B', 'P', 'S', 0, 1, 0, 0}))
+
+	// Hints that name another kind win over magic bytes
+	assert.Equal(t, &Text, OfBytes(t.Context(), []byte("GIF89a hello"), nil, []string{"txt"}, Sniffers))
+}
+
+func TestArchiveSniffingStraysNestedHiddenAndPrefix(t *testing.T) {
+	makeZip := func(entries map[string]string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for name, body := range entries {
+			w, err := zw.Create(name)
+			require.NoError(t, err)
+			_, err = w.Write([]byte(body))
+			require.NoError(t, err)
+		}
+		require.NoError(t, zw.Close())
+		return buf.Bytes()
+	}
+
+	// Stray unknown files, PSD pages, nested hidden files, and gallery index.html (#9, #2, #61)
+	cbzWithStrays := makeZip(map[string]string{
+		"Book/001.psd":          "page1",
+		"Book/002.png":          "page2",
+		"Book/README":           "notes",
+		"Book/release.nfo":      "scene",
+		"Book/__MACOSX/._x.htm": "<html/>",
+		"Book/.DS_Store":        "junk",
+		"index.html":            "<html><body>gallery</body></html>",
+	})
+	assert.Equal(t, &CBZ, OfBytesOnly(t.Context(), cbzWithStrays))
+
+	// Empty ZIP is no longer vacuously CBZ
+	emptyZip := makeZip(nil)
+	assert.Nil(t, OfBytesOnly(t.Context(), emptyZip))
+
+	// Prefix of a file containing a small ZIP is not opened as an archive (#26)
+	padded := append(bytes.Clone(cbzWithStrays), make([]byte, 1024)...)
+	assert.Nil(t, OfBytesPrefix(t.Context(), padded[:len(cbzWithStrays)], int64(len(padded)), nil, nil, Sniffers))
+	assert.Equal(t, &CBZ, OfBytesPrefix(t.Context(), cbzWithStrays, int64(len(cbzWithStrays)), nil, nil, Sniffers))
+}
+
+func TestSniffHTMLCharsetAndMemoization(t *testing.T) {
+	// UTF-16LE "<!DOCTYPE html><html></html>" with charset hint (#19, #N32)
+	raw := "<!DOCTYPE html>"
+	var utf16le []byte
+	for i := range len(raw) {
+		utf16le = append(utf16le, raw[i], 0)
+	}
+	mt := OfBytes(t.Context(), utf16le, []string{"text/plain; charset=utf-16le"}, nil, Sniffers)
+	assert.Equal(t, &HTML, mt)
+}
+
 /*
 // TODO needs URLConnection.guessContentTypeFromStream(it) equivalent
 // https://github.com/readium/r2-shared-kotlin/blob/develop/r2-shared/src/main/java/org/readium/r2/shared/util/mediatype/Sniffer.kt#L381

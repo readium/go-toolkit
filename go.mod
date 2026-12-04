@@ -14,7 +14,6 @@ require (
 	github.com/aws/smithy-go v1.28.7
 	github.com/azr/phash v0.2.0
 	github.com/bbrks/go-blurhash v1.2.0
-	github.com/deckarep/golang-set v1.8.0
 	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8
 	github.com/disintegration/imaging v1.6.2
 	github.com/go-viper/mapstructure/v2 v2.5.0

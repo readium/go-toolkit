@@ -8,6 +8,8 @@ import (
 	"github.com/readium/go-toolkit/pkg/archive"
 	"github.com/readium/go-toolkit/pkg/fetcher"
 	"github.com/readium/go-toolkit/pkg/manifest"
+	"github.com/readium/go-toolkit/pkg/mediatype"
+	"github.com/readium/go-toolkit/pkg/pub"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -168,5 +170,42 @@ func TestProtectedResourcesNegativeRanges(t *testing.T) {
 			require.NotNil(t, rerr)
 			assert.Equal(t, fetcher.CodeRequestedRangeNotSatisfiable, rerr.Code)
 		}
+	}
+}
+
+func TestLCPDeclarationWithoutAlgorithmOrScheme(t *testing.T) {
+	d, err := NewDecryptor(testKey("decl"))
+	require.NoError(t, err)
+
+	for name, props := range map[string]manifest.Properties{
+		"missing algorithm": {"encrypted": map[string]any{
+			"scheme": Scheme,
+		}},
+		"schemeless AES-256-CBC": {"encrypted": map[string]any{
+			"algorithm": AlgorithmAES256CBC,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			link := manifest.Link{
+				Href:       manifest.MustNewHREFFromString("images/figure.png", false),
+				MediaType:  &mediatype.PNG,
+				Properties: props,
+			}
+			res := d.Transform(fetcher.NewBytesResource(link, func() []byte { return make([]byte, 32) }))
+			_, rerr := res.Read(t.Context(), 0, 0)
+			require.NotNil(t, rerr)
+			assert.NotNil(t, rerr.Cause)
+
+			p := pub.New(
+				manifest.Manifest{ReadingOrder: manifest.LinkList{link}},
+				fetcher.EmptyFetcher{},
+				nil,
+			)
+			_, err := DecryptPublication(p, testKey("decl"))
+			require.Error(t, err)
+
+			_, err = EncryptPublication(t.Context(), p, testKey("decl"), Options{})
+			require.ErrorIs(t, err, ErrAlreadyProtected)
+		})
 	}
 }

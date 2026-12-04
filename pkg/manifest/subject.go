@@ -35,20 +35,27 @@ func SubjectFromJSON(rawJson any) (*Subject, error) {
 	if rawJson == nil {
 		return nil, nil
 	}
+	s, err := subjectFromJSON(rawJson)
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// subjectFromJSON parses a subject that isn't null, as [SubjectFromJSON] does.
+// It returns the subject rather than a pointer to a copy of its own, so that a
+// list stores it without allocating it twice.
+func subjectFromJSON(rawJson any) (Subject, error) {
 	switch rjs := rawJson.(type) {
 	case string:
-		localizedName, err := LocalizedStringFromJSON(rjs)
-		if err != nil {
-			return nil, errors.Wrap(err, "failed parsing Subject as LocalizedString")
-		}
-		return &Subject{LocalizedName: *localizedName}, nil
+		return Subject{LocalizedName: NewLocalizedStringFromString(rjs)}, nil
 	case map[string]any:
 		localizedName, err := LocalizedStringFromJSON(rjs["name"])
 		if err != nil {
-			return nil, errors.Wrap(err, "failed parsing Subject 'name' as LocalizedString")
+			return Subject{}, errors.Wrap(err, "failed parsing Subject 'name' as LocalizedString")
 		}
 
-		s := &Subject{
+		s := Subject{
 			LocalizedName: *localizedName,
 			Scheme:        parseOptString(rjs["scheme"]),
 			Code:          parseOptString(rjs["code"]),
@@ -59,7 +66,7 @@ func SubjectFromJSON(rawJson any) (*Subject, error) {
 		if ok {
 			localizedSortAs, err := LocalizedStringFromJSON(lsr)
 			if err != nil {
-				return nil, errors.Wrap(err, "failed parsing Subject 'sortAs' as LocalizedString")
+				return Subject{}, errors.Wrap(err, "failed parsing Subject 'sortAs' as LocalizedString")
 			}
 			s.LocalizedSortAs = localizedSortAs
 		}
@@ -69,14 +76,14 @@ func SubjectFromJSON(rawJson any) (*Subject, error) {
 		if ok {
 			links, err := LinksFromJSONArray(lln)
 			if err != nil {
-				return nil, errors.Wrap(err, "failed parsing Subject 'links'")
+				return Subject{}, errors.Wrap(err, "failed parsing Subject 'links'")
 			}
 			s.Links = links
 		}
 
 		return s, nil
 	default:
-		return nil, errors.New("Subject has invalid JSON object")
+		return Subject{}, errors.New("Subject has invalid JSON object")
 	}
 }
 
@@ -86,37 +93,42 @@ func SubjectFromJSONArray(rawJsonArray any) ([]Subject, error) {
 	var subjects []Subject
 	switch rjx := rawJsonArray.(type) {
 	case []any:
-		subjects = make([]Subject, 0, len(rjx))
+		subjects = make([]Subject, 0, countParsable(rjx, "name"))
 		for i, entry := range rjx {
-			rs, err := SubjectFromJSON(entry)
+			if entry == nil {
+				continue
+			}
+			rs, err := subjectFromJSON(entry)
 			if err != nil {
 				return nil, errors.Wrapf(err, "failed unmarshalling Subject at position %d", i)
 			}
-			if rs == nil {
-				continue
-			}
-			subjects = append(subjects, *rs)
+			subjects = append(subjects, rs)
 		}
 	default:
-		s, err := SubjectFromJSON(rjx)
-		if err != nil {
-			return nil, err
-		}
-		if s != nil {
-			subjects = []Subject{*s}
+		if rawJsonArray != nil {
+			s, err := subjectFromJSON(rawJsonArray)
+			if err != nil {
+				return nil, err
+			}
+			subjects = []Subject{s}
 		}
 	}
 	return subjects, nil
 }
 
 func (s *Subject) UnmarshalJSON(data []byte) error {
+	// JSON null leaves the subject as it is, as encoding/json does for the
+	// types it decodes itself.
+	if string(data) == "null" {
+		return nil
+	}
 	var object any
 	err := json.Unmarshal(data, &object)
 	if err != nil {
 		return err
 	}
 	fs, err := SubjectFromJSON(object)
-	if err != nil {
+	if err != nil || fs == nil {
 		return err
 	}
 	*s = *fs

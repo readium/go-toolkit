@@ -26,9 +26,13 @@ func (s Strings) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON accepts either a single string or an array of strings,
 // mirroring [Strings.MarshalJSON].
 func (s *Strings) UnmarshalJSON(data []byte) error {
-	var single string
+	// JSON null leaves the list as it is, as encoding/json does for the types
+	// it decodes itself.
+	var single *string
 	if err := json.Unmarshal(data, &single); err == nil {
-		*s = Strings{single}
+		if single != nil {
+			*s = Strings{*single}
+		}
 		return nil
 	}
 	var list []string
@@ -377,9 +381,7 @@ func MetadataFromJSON(rawJson map[string]any) (*Metadata, error) {
 	}
 
 	// NumberOfPages
-	numberOfPages, ok := rawJson["numberOfPages"].(float64)
-	if ok && numberOfPages >= 0 {
-		nop := uint(numberOfPages)
+	if nop, ok := parseWholeNumber(rawJson["numberOfPages"]); ok {
 		metadata.NumberOfPages = &nop
 	}
 
@@ -465,13 +467,18 @@ func MetadataFromJSON(rawJson map[string]any) (*Metadata, error) {
 }
 
 func (m *Metadata) UnmarshalJSON(b []byte) error {
+	// JSON null leaves the metadata as it is, as encoding/json does for the
+	// types it decodes itself.
+	if string(b) == "null" {
+		return nil
+	}
 	var object map[string]any
 	err := json.Unmarshal(b, &object)
 	if err != nil {
 		return err
 	}
 	fm, err := MetadataFromJSON(object)
-	if err != nil {
+	if err != nil || fm == nil {
 		return err
 	}
 	*m = *fm

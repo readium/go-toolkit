@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 
-	mapset "github.com/deckarep/golang-set"
 	"golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/htmlindex"
@@ -32,6 +31,25 @@ type MediaType struct {
 	fileExtension string
 }
 
+// MaxParameters is the largest number of parameters a media type may have.
+// Media types in use have a few at most (charset, profile, type, codecs...).
+const MaxParameters = 32
+
+func parameterCount(str string) int {
+	n, quoted := 0, false
+	for i := 0; i < len(str); i++ {
+		switch c := str[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case c == ';' && !quoted:
+			n++
+		}
+	}
+	return n
+}
+
 // Create a new MediaType.
 // When an error is returned, do not use the resulting MediaType, as it will be incomplete/invalid
 func New(str string, name string, extension string) (mt MediaType, err error) {
@@ -41,6 +59,11 @@ func New(str string, name string, extension string) (mt MediaType, err error) {
 	}
 
 	mt.fileExtension = extension
+
+	if parameterCount(str) > MaxParameters {
+		err = errors.New("media type has too many parameters")
+		return
+	}
 
 	mtype, params, merr := mime.ParseMediaType(str)
 	if merr != nil {
@@ -215,16 +238,12 @@ func (mt MediaType) Contains(other *MediaType) bool {
 		return false
 	}
 
-	mset := mapset.NewSet()
-	for mk, mv := range mt.Parameters {
-		mset.Add(mk + "=" + mv)
+	for k, v := range mt.Parameters {
+		if ov, ok := other.Parameters[k]; !ok || ov != v {
+			return false
+		}
 	}
-	oset := mapset.NewSet()
-	for ok, ov := range other.Parameters {
-		oset.Add(ok + "=" + ov)
-	}
-
-	return mset.IsSubset(oset)
+	return true
 }
 
 // Returns whether the given [other] media type is included in this media type.
@@ -295,7 +314,7 @@ func (mt MediaType) IsHTML() bool {
 
 // Returns whether this media type is of a bitmap image, so excluding vector-based formats.
 func (mt MediaType) IsBitmap() bool {
-	return mt.Matches(&BMP, &GIF, &JPEG, &PNG, &TIFF, &WEBP, &AVIF, &JXL)
+	return mt.Matches(&BMP, &GIF, &JPEG, &PNG, &TIFF, &WEBP, &AVIF, &JXL, &PSD)
 }
 
 // Returns whether this media type is of an image.
@@ -341,7 +360,8 @@ func (mt MediaType) IsFont() bool {
 // in a stored form that does not benefit significantly
 // from further compression by a general-purpose algorithm.
 func (mt MediaType) IsPrecompressed() bool {
-	return mt.IsBitmap() || mt.IsAudio() || mt.IsVideo() || mt.IsZIP()
+	// A Photoshop document holds layers often stored uncompressed.
+	return (mt.IsBitmap() && !mt.Matches(&PSD)) || mt.IsAudio() || mt.IsVideo() || mt.IsZIP()
 }
 
 // Returns whether this media type is of a Readium Web Publication Manifest.

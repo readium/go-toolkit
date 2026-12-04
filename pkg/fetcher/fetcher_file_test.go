@@ -2,8 +2,12 @@ package fetcher
 
 import (
 	"bytes"
+	"context"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/readium/go-toolkit/pkg/manifest"
@@ -200,4 +204,55 @@ func TestFileFetcherLinks(t *testing.T) {
 	}}
 
 	assert.ElementsMatch(t, mustContain, links)
+}
+
+func TestFileFetcherLinksBoundsContextAndWeakCleanup(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"001.png", "002.jpg", "sub/003.webp"} {
+		full := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte("not-opened-because-known-ext"), 0o600))
+	}
+
+	ff := NewFileFetcherWithOptions("", dir, FileFetcherOptions{MaxListedEntries: 10})
+	defer ff.Close()
+
+	links, err := ff.Links(t.Context())
+	require.NoError(t, err)
+	require.Len(t, links, 3)
+	assert.Equal(t, &mediatype.PNG, links[0].MediaType)
+	assert.Equal(t, &mediatype.JPEG, links[1].MediaType)
+	assert.Equal(t, &mediatype.WEBP, links[2].MediaType)
+
+	// Cancelled context stops Links (#18)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = ff.Links(ctx)
+	assert.ErrorIs(t, err, context.Canceled)
+
+	// MaxListedEntries limit (#18)
+	limited := NewFileFetcherWithOptions("", dir, FileFetcherOptions{MaxListedEntries: 2})
+	_, err = limited.Links(t.Context())
+	assert.Error(t, err)
+
+	// FileResource.Stream past EOF returns 0, nil (#38)
+	res := ff.Get(t.Context(), links[0])
+	n, rerr := res.Stream(t.Context(), io.Discard, math.MaxInt64-1, math.MaxInt64)
+	assert.Nil(t, rerr)
+	assert.Zero(t, n)
+	res.Close()
+
+	// Weak pointer compaction (#45)
+	for range 500 {
+		_ = ff.Get(t.Context(), links[0])
+	}
+	runtime.GC()
+	runtime.GC()
+	for range 600 {
+		_ = ff.Get(t.Context(), links[0])
+	}
+	ff.mu.Lock()
+	count := len(ff.resources)
+	ff.mu.Unlock()
+	assert.Less(t, count, 700)
 }

@@ -59,8 +59,9 @@ func GetForMediaOverlayService(ctx context.Context, service GuidedNavigationServ
 func getForGuideService(ctx context.Context, service GuidedNavigationService, link manifest.Link, template manifest.Link, resolved url.URL) (fetcher.Resource, bool) {
 	u := link.URL(nil, nil)
 
-	if u.Path() != resolved.Path() {
-		// Not the service's link
+	if u == nil || u.Path() != resolved.Path() {
+		// Not the service's link, nor any: a link without an href, such as
+		// a zero [manifest.Link], has a nil URL.
 		return nil, false
 	}
 

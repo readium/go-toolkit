@@ -8,6 +8,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"net/http"
+	"path"
+	"strings"
 
 	"github.com/dhowden/tag"
 	"github.com/readium/go-toolkit/pkg/fetcher"
@@ -87,7 +89,8 @@ func (s coverService) Links() manifest.LinkList {
 }
 
 func (s coverService) Get(_ context.Context, link manifest.Link) (fetcher.Resource, bool) {
-	if !link.URL(nil, nil).Equivalent(s.link.URL(nil, nil)) {
+	u, cover := link.URL(nil, nil), s.link.URL(nil, nil)
+	if u == nil || !strings.Contains(u.Path(), path.Base(cover.Path())) || !u.Equivalent(cover) {
 		return nil, false
 	}
 	data := s.data

@@ -2,6 +2,7 @@ package audio
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"path"
 	"sort"
@@ -25,7 +26,7 @@ const defaultProbeConcurrency = 8
 // contents. It mutates m in place and returns a cover service factory (or nil
 // when no cover was found), plus — when the parser retains probe caches — the
 // per-HREF caches to attach to the publication.
-func (p AudioParser) enrich(ctx context.Context, fetch fetcher.Fetcher, m *manifest.Manifest, cacheLeft int64, textLeft int) (pub.ServiceFactory, map[string]*retainedCache) {
+func (p AudioParser) enrich(ctx context.Context, fetch fetcher.Fetcher, links manifest.LinkList, m *manifest.Manifest, cacheLeft int64, textLeft int) (pub.ServiceFactory, map[string]*retainedCache) {
 	var firstTags *audioTags
 	var totalDuration float64
 	var embeddedChapters manifest.LinkList
@@ -106,7 +107,7 @@ func (p AudioParser) enrich(ctx context.Context, fetch fetcher.Fetcher, m *manif
 
 	// Table of contents priority: a playlist file wins over embedded chapters,
 	// which in turn win over a flat per-file listing.
-	if toc := playlistTOC(ctx, fetch, readingOrder); len(toc) > 0 {
+	if toc := playlistTOC(ctx, fetch, links, readingOrder); len(toc) > 0 {
 		m.TableOfContents = toc
 	} else if len(embeddedChapters) > 0 {
 		m.TableOfContents = embeddedChapters
@@ -178,40 +179,42 @@ func (p AudioParser) probeItem(ctx context.Context, res fetcher.Resource, link m
 
 // playlistTOC looks for the first parseable playlist file in the publication and
 // converts it into a table of contents whose entries map to the reading order.
-func playlistTOC(ctx context.Context, fetch fetcher.Fetcher, readingOrder manifest.LinkList) manifest.LinkList {
-	links, err := fetch.Links(ctx)
-	if err != nil {
-		return nil
+func playlistTOC(ctx context.Context, fetch fetcher.Fetcher, links manifest.LinkList, readingOrder manifest.LinkList) manifest.LinkList {
+	type playlistCandidate struct {
+		link manifest.Link
+		href string
+		ext  string
 	}
-
-	playlists := make(manifest.LinkList, 0)
+	var playlists []playlistCandidate
 	for _, l := range links {
-		switch linkExtension(l) {
+		switch ext := linkExtension(l); ext {
 		case "pls", "m3u", "m3u8", "cue", "xspf":
-			playlists = append(playlists, l)
+			playlists = append(playlists, playlistCandidate{link: l, href: l.Href.String(), ext: ext})
 		}
 	}
-	sort.Slice(playlists, func(i, j int) bool {
-		return playlists[i].Href.String() < playlists[j].Href.String()
-	})
-
 	if len(playlists) == 0 {
 		return nil
 	}
+	sort.Slice(playlists, func(i, j int) bool {
+		return playlists[i].href < playlists[j].href
+	})
+
 	tracks := indexPlaylistTracks(readingOrder)
-	for _, l := range playlists {
-		if ctx.Err() != nil {
+	budget := int64(maxPlaylistSize)
+	for _, pl := range playlists {
+		if ctx.Err() != nil || budget <= 0 {
 			return nil
 		}
-		content := readResource(ctx, fetch, l)
+		content, n := readResource(ctx, fetch, pl.link, budget)
+		budget -= n
 		if content == nil {
 			continue
 		}
-		entries := parsePlaylist(linkExtension(l), content)
+		entries := parsePlaylist(pl.ext, content)
 		if len(entries) == 0 {
 			continue
 		}
-		if toc := tracks.toc(entries, l.URL(nil, nil).Path()); len(toc) > 0 {
+		if toc := tracks.toc(entries, pl.link.URL(nil, nil).Path()); len(toc) > 0 {
 			return toc
 		}
 	}
@@ -222,19 +225,23 @@ func playlistTOC(ctx context.Context, fetch fetcher.Fetcher, readingOrder manife
 // contents, which take a few bytes per track.
 const maxPlaylistSize = 4 << 20 // 4 MiB
 
-// readResource reads the full content of a link's playlist, always releasing
-// the resource handle (even on a read error or panic). It returns nil for
-// playlists which can't be read, or are larger than maxPlaylistSize: they
-// are found among the files of the package, rather than declared, so they
-// are skipped.
-func readResource(ctx context.Context, fetch fetcher.Fetcher, link manifest.Link) []byte {
+// readResource reads the full content of a link's playlist up to limit, always
+// releasing the resource handle (even on a read error or panic), and returns
+// the bytes charged against the playlist budget.
+func readResource(ctx context.Context, fetch fetcher.Fetcher, link manifest.Link, limit int64) ([]byte, int64) {
 	res := fetch.Get(ctx, link)
 	defer res.Close()
-	content, err := fetcher.ReadResourceUpTo(ctx, res, maxPlaylistSize)
-	if err != nil {
-		return nil
+	if n, err := res.Length(ctx); err == nil && n > maxPlaylistSize {
+		return nil, 0
 	}
-	return content
+	content, err := fetcher.ReadResourceUpTo(ctx, res, limit)
+	if err != nil {
+		if errors.Is(err, fetcher.ErrResourceTooLarge) {
+			return nil, limit
+		}
+		return nil, 0
+	}
+	return content, int64(len(content))
 }
 
 type playlistTracks struct {

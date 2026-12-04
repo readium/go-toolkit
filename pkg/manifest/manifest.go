@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	gurl "net/url"
 	"slices"
 
 	"github.com/pkg/errors"
@@ -55,94 +56,96 @@ func (m Manifest) ConformsTo(profile Profile) bool {
 // Searches through (in order) the reading order, resources and links recursively following alternate and children links.
 // If there's no match, tries again after removing any query parameter and anchor from the given href.
 func (m Manifest) LinkWithHref(href url.URL) *Link {
-	href = href.Normalize() // Normalize HREF here instead of in the loop
+	if href == nil {
+		return nil
+	}
+	href = href.Normalize()
 
-	var deepLinkWithHref func(ll LinkList, href url.URL) *Link
-	deepLinkWithHref = func(ll LinkList, href url.URL) *Link {
-		for _, l := range ll {
-			nu := l.URL(nil, nil).Normalize() // Normalized version of the href
+	find := func(href url.URL) *Link {
+		target := href.String()
+		targetPath := href.Path()
+		targetNoFragment := href.Fragment() == ""
+		var targetQuery gurl.Values
+		queryParsed := false
+		getQuery := func() gurl.Values {
+			if !queryParsed {
+				targetQuery = href.Raw().Query()
+				queryParsed = true
+			}
+			return targetQuery
+		}
 
-			if nu.Equivalent(href) {
-				// Exactly equivalent after normalization
-				return &l
-			} else {
+		var deepLinkWithHref func(ll LinkList) *Link
+		deepLinkWithHref = func(ll LinkList) *Link {
+			for i := range ll {
+				l := &ll[i]
+				u := l.URL(nil, nil)
+				if u == nil {
+					continue
+				}
+				nu := u.Normalize()
+				if nu.String() == target {
+					c := *l
+					return &c
+				}
 				// Check if they have the same relative path after resolving,
-				// and no fragment, meaning only the query could be different
-				if nu.Path() == href.Path() && href.Fragment() == "" {
-					// Check for a possible fit in a templated href
-					// This is a special fast path for web services accepting arbitrary query parameters in the URL
-					if l.Href.IsTemplated() { // Templated URI
-						if params := l.Href.Parameters(); len(params) > 0 {
-							// At least one parameter in the URI template
-							matches := true
-
-							// Check that every parameter in the URI template is present by key in the query
-							for _, p := range params {
-								if !href.Raw().Query().Has(p) {
-									matches = false
-									break
-								}
-							}
-							if matches {
-								// All template parameters are present in the query parameters
-								return &l
-							}
+				// and no fragment, meaning only the query could be different.
+				if targetNoFragment && nu.Path() == targetPath {
+					if l.Href.IsTemplated() {
+						if l.Href.parametersIn(getQuery()) {
+							c := *l
+							return &c
 						}
-					} else {
-						// Check for a possible fit in an href with query parameters
-						// This is a special fast path for web services accepting arbitrary query parameters in the URL
-						if len(nu.Raw().Query()) > 0 && len(href.Raw().Query()) > 0 {
-							// Both the give href and the one we're checking have query parameters
-							// If the given href has all the key/value pairs in the query that the
-							// one we're checking has, then they're equivalent!
-							matches := true
-							q := href.Raw().Query()
-							for k, v := range nu.Raw().Query() {
-								slices.Sort(v)
-								if qv, ok := q[k]; ok {
-									if len(qv) > 1 {
-										slices.Sort(qv)
-										if !slices.Equal(qv, v) {
+					} else if nuRaw := nu.Raw(); nuRaw.RawQuery != "" && href.Raw().RawQuery != "" {
+						nuQuery := nuRaw.Query()
+						if len(nuQuery) > 0 {
+							q := getQuery()
+							if len(q) > 0 {
+								matches := true
+								for k, v := range nuQuery {
+									slices.Sort(v)
+									if qv, ok := q[k]; ok {
+										if len(qv) > 1 {
+											slices.Sort(qv)
+											if !slices.Equal(qv, v) {
+												matches = false
+												break
+											}
+										} else if qv[0] != v[0] {
 											matches = false
 											break
 										}
 									} else {
-										if qv[0] != v[0] {
-											matches = false
-											break
-										}
+										matches = false
+										break
 									}
-								} else {
-									matches = false
-									break
 								}
-							}
-							if matches {
-								return &l
+								if matches {
+									c := *l
+									return &c
+								}
 							}
 						}
 					}
 				}
 
-				if link := deepLinkWithHref(l.Alternates, href); link != nil {
+				if link := deepLinkWithHref(l.Alternates); link != nil {
 					return link
 				}
-				if link := deepLinkWithHref(l.Children, href); link != nil {
+				if link := deepLinkWithHref(l.Children); link != nil {
 					return link
 				}
 			}
+			return nil
 		}
-		return nil
-	}
 
-	find := func(href url.URL) *Link {
-		if l := deepLinkWithHref(m.ReadingOrder, href); l != nil {
+		if l := deepLinkWithHref(m.ReadingOrder); l != nil {
 			return l
 		}
-		if l := deepLinkWithHref(m.Resources, href); l != nil {
+		if l := deepLinkWithHref(m.Resources); l != nil {
 			return l
 		}
-		if l := deepLinkWithHref(m.Links, href); l != nil {
+		if l := deepLinkWithHref(m.Links); l != nil {
 			return l
 		}
 		return nil
@@ -230,9 +233,36 @@ func (m Manifest) LocatorFromLink(link Link) *Locator {
 
 // MaxManifestSize is the size limit of the Readium Web Publication Manifests
 // read into memory, far above the size of legitimate ones (manifests listing
-// thousands of resources weigh a few megabytes), so that a crafted
-// publication can't exhaust the memory.
+// thousands of resources weigh a few megabytes). It bounds the bytes read,
+// not the memory taken to decode and parse them. Decoding a manifest into
+// maps takes up to about 75 bytes for each of its bytes (objects of one
+// member, nested), and [ManifestFromJSON] keeps up to 150 (a list of
+// contributors given as empty strings, each a [Contributor] and the map of
+// its [LocalizedString]): such a list, decoded and parsed, takes about 190
+// bytes for each of its bytes, some 6 GiB for a manifest at the limit.
 const MaxManifestSize = extensions.MaxDocumentSize
+
+func filterWithMediaType(links LinkList) LinkList {
+	nUntyped := 0
+	for i := range links {
+		if links[i].MediaType == nil {
+			nUntyped++
+		}
+	}
+	if nUntyped == 0 {
+		if links == nil {
+			return LinkList{}
+		}
+		return links
+	}
+	typed := make(LinkList, 0, len(links)-nUntyped)
+	for _, link := range links {
+		if link.MediaType != nil {
+			typed = append(typed, link)
+		}
+	}
+	return typed
+}
 
 // Parses a [Manifest] from its RWPM JSON representation.
 //
@@ -248,15 +278,11 @@ func ManifestFromJSON(rawJson map[string]any, packaged bool) (*Manifest, error) 
 		return nil, errors.New("manifest is not a JSON object")
 	}
 
-	// Parse links
-	rawLinks, ok := rawJson["links"].([]any)
-	var links []Link
-	var err error
-	if ok {
-		links, err = LinksFromJSONArray(rawLinks)
-		if err != nil {
-			return nil, errors.Wrap(err, "failed unmarshalling 'links'")
-		}
+	// Parse links once before metadata so invalid links are reported first.
+	rawLinks, _ := rawJson["links"].([]any)
+	links, err := LinksFromJSONArray(rawLinks)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed unmarshalling 'links'")
 	}
 
 	manifest := new(Manifest)
@@ -272,11 +298,8 @@ func ManifestFromJSON(rawJson map[string]any, packaged bool) (*Manifest, error) 
 
 	// Metadata
 	rmt, ok := rawJson["metadata"].(map[string]any)
-	if !ok {
-		errors.New("'metadata' JSON object is required")
-	}
-	if rmt == nil {
-		return nil, errors.New("'metadata' is required")
+	if !ok || rmt == nil {
+		return nil, errors.New("'metadata' JSON object is required")
 	}
 	metadata, err := MetadataFromJSON(rmt)
 	if err != nil {
@@ -285,10 +308,6 @@ func ManifestFromJSON(rawJson map[string]any, packaged bool) (*Manifest, error) 
 	manifest.Metadata = *metadata
 
 	// Links
-	links, err = LinksFromJSONArray(rawLinks)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed unmarshalling 'links'")
-	}
 	for i, link := range links {
 		if packaged && extensions.Contains(link.Rels, "self") {
 			newRels := make([]string, 0, len(link.Rels)) // Same total length as original
@@ -313,32 +332,20 @@ func ManifestFromJSON(rawJson map[string]any, packaged bool) (*Manifest, error) 
 			return nil, errors.New("Manifest has no valid 'readingOrder' or 'spine'")
 		}
 	}
-	readingOrder, err := LinksFromJSONArray(readingOrderRaw)
+	readingOrder, err := resourceLinksFromJSONArray(readingOrderRaw)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed unmarshalling reading order")
 	}
-	manifest.ReadingOrder = make(LinkList, 0, len(readingOrder)) // More links with than without mimetypes
-	for _, link := range readingOrder {
-		if link.MediaType == nil {
-			continue
-		}
-		manifest.ReadingOrder = append(manifest.ReadingOrder, link)
-	}
+	manifest.ReadingOrder = filterWithMediaType(readingOrder)
 
 	// Resources
 	resourcesRaw, ok := rawJson["resources"].([]any)
 	if ok {
-		resources, err := LinksFromJSONArray(resourcesRaw)
+		resources, err := resourceLinksFromJSONArray(resourcesRaw)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed unmarshalling 'resources'")
 		}
-		manifest.Resources = make(LinkList, 0, len(resources)) // More resources with than without mimetypes
-		for _, link := range resources {
-			if link.MediaType == nil {
-				continue
-			}
-			manifest.Resources = append(manifest.Resources, link)
-		}
+		manifest.Resources = filterWithMediaType(resources)
 	}
 
 	// TOC

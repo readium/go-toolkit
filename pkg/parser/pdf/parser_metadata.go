@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"io"
 
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
-	"github.com/pkg/errors"
 	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
@@ -18,18 +16,6 @@ import (
 
 // This is completely random
 // var UUIDNameSpaceForPDF = uuid.Must(uuid.Parse("4a706cb0-458c-4180-9601-086121ee8d9f"))
-
-func loadDecoder(meta pdfcpu.Metadata) (*xmp.Document, []byte, error) {
-	metabin, err := io.ReadAll(meta.Reader)
-	if err != nil {
-		return nil, nil, errors.Wrap(err, "failed reading XMP metadata block")
-	}
-	doc := &xmp.Document{}
-	if err := xmp.Unmarshal(metabin, doc); err != nil {
-		return nil, nil, errors.Wrap(err, "failed decoding XMP metadata")
-	}
-	return doc, metabin, nil
-}
 
 func ParseMetadata(cctx context.Context, ctx *model.Context, link *manifest.Link) (m manifest.Manifest, err error) {
 	if link != nil {
@@ -46,25 +32,30 @@ func ParseMetadata(cctx context.Context, ctx *model.Context, link *manifest.Link
 	}
 	m.Metadata.ConformsTo = manifest.Profiles{manifest.ProfilePDF}
 
-	// hashmaterial := make([]string, 0, 64)
-	metas, _ := pdfcpu.ExtractMetadata(cctx, ctx)
-	for _, meta := range metas {
-		doc, _, derr := loadDecoder(meta)
-		if derr != nil {
-			err = derr
-			return
-		}
-		defer doc.Close()
-		// hashmaterial = append(hashmaterial, string(metabin))
+	// The XMP metadata streams are not read until ParseXMPMetadata uses them:
+	// pdfcpu.ExtractMetadata decodes every one of them whole into memory, a
+	// stream of a few hundred kilobytes inflating to gigabytes.
+	/*
+		// hashmaterial := make([]string, 0, 64)
+		metas, _ := pdfcpu.ExtractMetadata(cctx, ctx)
+		for _, meta := range metas {
+			doc, _, derr := loadDecoder(meta)
+			if derr != nil {
+				err = derr
+				return
+			}
+			defer doc.Close()
+			// hashmaterial = append(hashmaterial, string(metabin))
 
-		// b, _ := json.MarshalIndent(doc, "", "  ")
-		// println(string(b))
+			// b, _ := json.MarshalIndent(doc, "", "  ")
+			// println(string(b))
 
-		err = ParseXMPMetadata(doc, &m.Metadata)
-		if err != nil {
-			return
+			err = ParseXMPMetadata(doc, &m.Metadata)
+			if err != nil {
+				return
+			}
 		}
-	}
+	*/
 
 	err = ParsePDFMetadata(cctx, ctx, &m)
 	if err != nil {

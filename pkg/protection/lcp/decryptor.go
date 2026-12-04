@@ -39,9 +39,10 @@ func NewDecryptor(key ContentKey) (Decryptor, error) {
 // resources itself.
 func (d Decryptor) Transform(res fetcher.Resource) fetcher.Resource {
 	enc := res.Link().Properties.Encryption()
-	if enc != nil && enc.Scheme == Scheme {
-		// An algorithm of the LCP scheme which isn't supported is an
-		// error, rather than the resource served still encrypted.
+	if enc != nil && checkedAsLCP(*enc) {
+		// An algorithm of the LCP scheme (or LCP's algorithm without a scheme)
+		// which isn't supported is an error, rather than the resource served
+		// still encrypted.
 		if err := checkLCPAlgorithm(res.Link().Href.String(), *enc); err != nil {
 			res.Close()
 			return fetcher.NewFailureResource(res.Link(), fetcher.Other(err))

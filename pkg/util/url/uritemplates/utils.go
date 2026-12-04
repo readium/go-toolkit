@@ -8,25 +8,49 @@ package uritemplates
 // the resultant URI. Two forms of the result are returned: one with all the
 // elements escaped, and one with the elements unescaped.
 func Expand(path string, values map[string]string) (escaped, unescaped string, err error) {
-	template, err := parse(path)
+	var w pairWriter
+	w.escaped.Grow(literalLength(path))
+	first := true
+	err = walk(path, w.Write, func(op templatePart, term templateTerm, idx int) bool {
+		if idx == 0 {
+			first = true
+		}
+		value, exists := values[term.name]
+		if !exists {
+			return true
+		}
+		if first {
+			w.Write(op.first)
+			first = false
+		} else {
+			w.Write(op.sep)
+		}
+		op.expandString(&w, term, value)
+		return true
+	})
 	if err != nil {
 		return "", "", err
 	}
-	escaped, unescaped = template.Expand(values)
-	return escaped, unescaped, nil
+	return w.Escaped(), w.Unescaped(), nil
 }
 
 // Values returns the names of the variables in the URI template.
 func Values(path string) ([]string, error) {
-	template, err := parse(path)
+	parts := []string{}
+	err := EachValue(path, func(name string) bool {
+		parts = append(parts, name)
+		return true
+	})
 	if err != nil {
 		return []string{}, err
 	}
-	parts := []string{}
-	for _, part := range template.parts {
-		for _, term := range part.terms {
-			parts = append(parts, term.name)
-		}
-	}
 	return parts, nil
+}
+
+// EachValue calls yield with the name of each variable in the URI template, in
+// the order [Values] lists them, until yield returns false.
+func EachValue(path string, yield func(name string) bool) error {
+	return walk(path, func(string) {}, func(_ templatePart, t templateTerm, _ int) bool {
+		return yield(t.name)
+	})
 }

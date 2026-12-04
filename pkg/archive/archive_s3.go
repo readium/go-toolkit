@@ -3,7 +3,6 @@
 package archive
 
 import (
-	"archive/zip"
 	"context"
 	"io"
 	"strconv"
@@ -16,8 +15,9 @@ import (
 )
 
 type S3ArchiveFactory struct {
-	client *s3.Client
-	config RemoteArchiveConfig
+	client  *s3.Client
+	config  RemoteArchiveConfig
+	options *ZIPOptions
 }
 
 // Open implements ArchiveFactory
@@ -45,20 +45,13 @@ func (e S3ArchiveFactory) Open(ctx context.Context, location url.URL, password s
 		return nil, errors.Wrap(err, "failed to get S3 archive's attributes")
 	}
 
+	if output.ContentLength == nil {
+		return nil, errors.New("S3 archive's size is unknown")
+	}
+
 	// Setup remote ZIP archive reading
 	rdr := newRemoteZIPAdapter(RemoteArchiveReaderFromS3(e.client, *output, *input), e.config)
-	r, err := zip.NewReader(rdr, *output.ContentLength)
-	if err != nil {
-		return nil, err
-	}
-	rdr.makeReady()
-
-	return &gozipArchive{
-		zip:           r,
-		minimizeReads: true,
-		closer:        rdr.Close,
-		size:          *output.ContentLength,
-	}, nil
+	return openRemoteZIP(ctx, rdr, *output.ContentLength, e.options)
 }
 
 // CanOpen implements SchemeSpecificArchiveFactory
@@ -80,6 +73,16 @@ func NewS3ArchiveFactory(client *s3.Client, config RemoteArchiveConfig) S3Archiv
 	return S3ArchiveFactory{
 		client: client,
 		config: config,
+	}
+}
+
+// NewS3ArchiveFactoryWithOptions returns a factory of remote S3 ZIP archives
+// opened with the given options.
+func NewS3ArchiveFactoryWithOptions(client *s3.Client, config RemoteArchiveConfig, options ZIPOptions) S3ArchiveFactory {
+	return S3ArchiveFactory{
+		client:  client,
+		config:  config,
+		options: &options,
 	}
 }
 

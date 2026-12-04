@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -78,20 +79,21 @@ func (e explodedArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if start == 0 && end == 0 {
-		data := make([]byte, e.fi.Size())
-		_, err := io.ReadFull(f, data)
-		if err != nil {
-			return nil, err
-		}
-		return data, nil
-	}
-	// Ranges are allocated, so they are clamped to the file first: callers
-	// may ask for more than there is.
+	// The file opened is read, whatever size it had when the entry was made.
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
+	if start == 0 && end == 0 {
+		data := make([]byte, fi.Size())
+		n, err := io.ReadFull(f, data)
+		if err == io.ErrUnexpectedEOF || err == io.EOF {
+			err = nil
+		}
+		return data[:n], err
+	}
+	// Ranges are allocated, so they are clamped to the file first: callers
+	// may ask for more than there is.
 	if start >= fi.Size() {
 		return []byte{}, nil
 	}
@@ -179,7 +181,23 @@ func (a explodedArchive) Entries() []Entry {
 // listing silently left incomplete.
 func (a explodedArchive) ListEntries() ([]Entry, error) {
 	entries := make([]Entry, 0)
+	err := a.WalkEntries(context.Background(), func(e Entry) error {
+		entries = append(entries, e)
+		return nil
+	})
+	return entries, err
+}
+
+// WalkEntries implements [EntriesWalker].
+func (a explodedArchive) WalkEntries(ctx context.Context, fn func(Entry) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var fnErr error
 	err := filepath.WalkDir(a.directory, func(path string, d fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -202,14 +220,22 @@ func (a explodedArchive) ListEntries() ([]Entry, error) {
 		default:
 			return nil // named pipe, device...
 		}
-		entries = append(entries, explodedArchiveEntry{
+		if cerr := fn(explodedArchiveEntry{
 			dir:      a.directory,
 			filepath: rel,
 			fi:       inf,
-		})
+		}); cerr != nil {
+			if cerr != fs.SkipAll {
+				fnErr = cerr
+			}
+			return fs.SkipAll
+		}
 		return nil
 	})
-	return entries, err
+	if fnErr != nil {
+		return fnErr
+	}
+	return err
 }
 
 // Entry implements Archive

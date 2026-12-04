@@ -28,6 +28,17 @@ func localPath(link manifest.Link) (string, bool) {
 // given to a fetcher of local resources: see localPath.
 var errNotLocal = errors.New("not a local resource: the URL has a scheme or an authority")
 
+// notFoundError formats its message lazily when Error() is called, avoiding
+// copying potentially long HREFs on every missed Get lookup.
+type notFoundError struct {
+	href    string
+	fetcher string
+}
+
+func (e *notFoundError) Error() string {
+	return "couldn't find " + e.href + " in " + e.fetcher + " paths"
+}
+
 // Exhaustive is implemented by fetchers which can report whether their Links
 // list every resource they serve, recursively, such as the entries of an
 // archive, or the files of a directory or of a cloud storage prefix. Others,

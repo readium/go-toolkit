@@ -158,7 +158,7 @@ func (f *S3Fetcher) Get(ctx context.Context, link manifest.Link) Resource {
 		}
 	}
 
-	return NewFailureResource(link, NotFound(errors.New("couldn't find "+linkHref+" in S3Fetcher paths")))
+	return NewFailureResource(link, NotFound(&notFoundError{linkHref, "S3Fetcher"}))
 }
 
 func (f *S3Fetcher) Close() {

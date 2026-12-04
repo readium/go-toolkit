@@ -275,8 +275,8 @@ func storageMethod(res fetcher.Resource, link manifest.Link) uint16 {
 }
 
 // Size limits of the documents read whole from a container, far above the
-// size of legitimate ones, so that a crafted package can't exhaust the
-// memory.
+// size of legitimate ones. They bound the bytes read, not the memory taken to
+// decode and parse them, which is a multiple of their size.
 const (
 	// maxLicenseSize is the size limit of a license, whose size is a few
 	// kilobytes.

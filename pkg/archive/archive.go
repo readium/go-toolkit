@@ -25,6 +25,14 @@ type DefaultArchiveFactory struct {
 	explodedFactory explodedArchiveFactory
 }
 
+// NewArchiveFactoryWithOptions returns the default factory, opening ZIP
+// archives with the given options.
+func NewArchiveFactoryWithOptions(options ZIPOptions) DefaultArchiveFactory {
+	return DefaultArchiveFactory{
+		gozipFactory: gozipArchiveFactory{options: &options},
+	}
+}
+
 // Open implements ArchiveFactory
 func (e DefaultArchiveFactory) Open(ctx context.Context, location url.URL, password string) (Archive, error) {
 	u := url.BaseFile.Resolve(location).(url.AbsoluteURL)
@@ -60,7 +68,12 @@ func (e DefaultArchiveFactory) OpenReader(ctx context.Context, reader ReaderAtCl
 	return e.gozipFactory.OpenReader(reader, size, password, minimizeReads)
 }
 
-// CanOpenScheme implements SchemeSpecificArchiveFactory
+// CanOpen implements SchemeSpecificArchiveFactory
+func (e DefaultArchiveFactory) CanOpen(scheme url.Scheme) bool {
+	return scheme == url.SchemeFile
+}
+
+// CanOpenScheme is kept for compatibility; see [DefaultArchiveFactory.CanOpen].
 func (e DefaultArchiveFactory) CanOpenScheme(scheme url.Scheme) bool {
 	return scheme == url.SchemeFile
 }
@@ -127,6 +140,18 @@ type Entry interface {
 // entries listed until then.
 type EntriesLister interface {
 	ListEntries() ([]Entry, error)
+}
+
+// EntriesWalker is implemented by archives which hand out their entries one
+// at a time, such as exploded ones, whose directories are walked: a caller
+// can stop once it has what it needs, e.g. a sniffer at the first entry
+// telling what an archive is not, rather than list them all.
+type EntriesWalker interface {
+	// WalkEntries calls fn with each entry, in the order of Entries, until
+	// fn returns an error, which it returns, fs.SkipAll ending the walk
+	// with no error. It returns the error of ctx once ctx is done, and the
+	// error of a walk failing midway, as ListEntries does.
+	WalkEntries(ctx context.Context, fn func(Entry) error) error
 }
 
 // Archive represents an immutable archive.

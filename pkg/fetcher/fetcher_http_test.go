@@ -2,6 +2,7 @@ package fetcher
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -205,4 +206,46 @@ func TestHTTPPinThroughTransformation(t *testing.T) {
 	_, rerr = res.Stream(t.Context(), &out, 0, 0)
 	require.NotNil(t, rerr)
 	assert.Empty(t, out.Bytes())
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHTTPFetcherAwkwardNames(t *testing.T) {
+	client := &http.Client{
+		Transport: rtFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader([]byte("ok-body"))),
+				Request:    req,
+			}, nil
+		}),
+	}
+	for _, tc := range []struct {
+		rawURL string
+		href   string
+	}{
+		{"http://example.test/100%25.json", "100%.json"},
+		{"http://example.test/page%20one.txt", "page one.txt"},
+		{"http://example.test/page%20one.txt", "page%20one.txt"},
+		{"http://example.test/c:file.txt", "c:file.txt"},
+	} {
+		u, err := url.AbsoluteURLFromString(tc.rawURL)
+		require.NoError(t, err)
+		var hf *HTTPFetcher
+		require.NotPanics(t, func() {
+			hf = NewHTTPFetcher(tc.href, client, u)
+		})
+		links, err := hf.Links(t.Context())
+		require.NoError(t, err, tc.rawURL)
+		require.Len(t, links, 1)
+
+		res := hf.Get(t.Context(), links[0])
+		data, rerr := res.Read(t.Context(), 0, 0)
+		res.Close()
+		require.Nil(t, rerr, tc.rawURL)
+		assert.Equal(t, []byte("ok-body"), data)
+	}
 }

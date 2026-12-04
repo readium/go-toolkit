@@ -254,7 +254,7 @@ func TestEnrichmentBudgetsApplyInReadingOrder(t *testing.T) {
 			return r
 		}}
 		p := NewRichParser(WithConcurrency(n), WithRetainedCache())
-		_, caches := p.enrich(t.Context(), f, &m, 512, len("Track"))
+		_, caches := p.enrich(t.Context(), f, links, &m, 512, len("Track"))
 		assert.Equal(t, "Track", m.ReadingOrder[0].Title)
 		assert.Empty(t, m.ReadingOrder[1].Title)
 		assert.Empty(t, m.ReadingOrder[2].Title)

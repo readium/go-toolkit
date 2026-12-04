@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/readium/go-toolkit/pkg/archive"
@@ -20,7 +21,7 @@ import (
 
 // parseFileAsset opens the file at [path] with the given media type and runs it
 // through the parser, the same way the Streamer would.
-func parseFileAsset(t *testing.T, client *http.Client, path string, mt *mediatype.MediaType) (*pub.Builder, error) {
+func parseFileAsset(t *testing.T, client *http.Client, path string, mt *mediatype.MediaType, opts ...Option) (*pub.Builder, error) {
 	t.Helper()
 	uri, err := url.FromFilepath(path)
 	require.NoError(t, err)
@@ -29,10 +30,13 @@ func parseFileAsset(t *testing.T, client *http.Client, path string, mt *mediatyp
 		ArchiveFactory: archive.NewArchiveFactory(),
 	}, "")
 	require.NoError(t, err)
+	// Windows can't remove the test's temporary folder while the archive is
+	// open.
+	t.Cleanup(f.Close)
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return NewParser(client).Parse(t.Context(), a, f)
+	return NewParserWithOptions(client, opts...).Parse(t.Context(), a, f)
 }
 
 func readPublicationResource(t *testing.T, p *pub.Publication, href string) ([]byte, error) {
@@ -276,7 +280,7 @@ func TestParseExplodedPublicationLayout(t *testing.T) {
 		{"sniffed media type", nil}, // relies on SniffWebpub's heavy sniffing
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			builder, err := parseFileAsset(t, nil, manifestPath, tt.mediaType)
+			builder, err := parseFileAsset(t, nil, manifestPath, tt.mediaType, WithLocalParentDirectories(1))
 			require.NoError(t, err)
 			require.NotNil(t, builder)
 
@@ -375,7 +379,7 @@ func TestParseExplodedManifestHrefNormalization(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "manifest"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest", "manifest.json"), []byte(manifestJSON), 0o644))
 
-	builder, err := parseFileAsset(t, nil, filepath.ToSlash(filepath.Join(dir, "manifest", "manifest.json")), &mediatype.ReadiumAudiobookManifest)
+	builder, err := parseFileAsset(t, nil, filepath.ToSlash(filepath.Join(dir, "manifest", "manifest.json")), &mediatype.ReadiumAudiobookManifest, WithLocalParentDirectories(1))
 	require.NoError(t, err)
 	require.NotNil(t, builder)
 	m := builder.Manifest
@@ -426,7 +430,7 @@ func TestParseExplodedPublicationSandboxed(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, sub), content, 0o644))
 	}
 
-	builder, err := parseFileAsset(t, nil, filepath.ToSlash(filepath.Join(dir, "manifest", "manifest.json")), &mediatype.ReadiumAudiobookManifest)
+	builder, err := parseFileAsset(t, nil, filepath.ToSlash(filepath.Join(dir, "manifest", "manifest.json")), &mediatype.ReadiumAudiobookManifest, WithLocalParentDirectories(1))
 	require.NoError(t, err)
 	require.NotNil(t, builder)
 	p := builder.Build()
@@ -511,4 +515,94 @@ func TestParseSkipsOtherMediaTypes(t *testing.T) {
 	builder, err := parseFileAsset(t, nil, "testdata/audio/manifest.json", &mediatype.JSON)
 	assert.NoError(t, err)
 	assert.Nil(t, builder)
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBareManifestContainmentAndOptions(t *testing.T) {
+	base := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(base, "secret.png"), []byte("secret"), 0o644))
+	pubDir := filepath.Join(base, "pub")
+	require.NoError(t, os.MkdirAll(pubDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pubDir, "page.png"), []byte("page"), 0o644))
+
+	manifestJSON := `{
+		"metadata": {"title": "Contained"},
+		"readingOrder": [
+			{"href": "../secret.png", "type": "image/png"},
+			{"href": "page.png", "type": "image/png"}
+		]
+	}`
+	manifestPath := filepath.ToSlash(filepath.Join(pubDir, "manifest.json"))
+	require.NoError(t, os.WriteFile(filepath.Join(pubDir, "manifest.json"), []byte(manifestJSON), 0o644))
+
+	// Default: 0 parent levels allowed on local disk -> ../secret.png is refused!
+	builder, err := parseFileAsset(t, nil, manifestPath, &mediatype.ReadiumWebpubManifest)
+	require.NoError(t, err)
+	p := builder.Build()
+	defer p.Close()
+
+	_, err = readPublicationResource(t, p, "../secret.png")
+	assert.Error(t, err)
+	data, err := readPublicationResource(t, p, "page.png")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("page"), data)
+
+	// WithRemoteResources refuses remote URLs without making an HTTP request
+	requests := 0
+	client := &http.Client{
+		Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			return nil, os.ErrPermission
+		}),
+	}
+	remoteManifest := filepath.Join(pubDir, "remote.json")
+	require.NoError(t, os.WriteFile(remoteManifest, []byte(`{
+		"metadata": {"title": "Remote"},
+		"readingOrder": [{"href": "https://example.com/page.png", "type": "image/png"}]
+	}`), 0o644))
+
+	rBuilder, err := parseFileAsset(t, client, filepath.ToSlash(remoteManifest), &mediatype.ReadiumWebpubManifest,
+		WithRemoteResources(func(m url.URL, r url.AbsoluteURL) bool {
+			return false
+		}),
+	)
+	require.NoError(t, err)
+	rp := rBuilder.Build()
+	defer rp.Close()
+
+	res := rp.Get(t.Context(), manifest.Link{Href: manifest.MustNewHREFFromString("https://example.com/page.png", false)})
+	defer res.Close()
+	_, rerr := res.Read(t.Context(), 0, 0)
+	require.NotNil(t, rerr)
+	assert.Equal(t, 403, int(rerr.Code))
+	assert.ErrorIs(t, rerr.Cause, ErrRemoteResourceRefused)
+	assert.Equal(t, 0, requests)
+
+	// PDF profile claimed on an image reading order chooses Divina positions, not PDF
+	fakePDF := filepath.Join(pubDir, "fakepdf.json")
+	require.NoError(t, os.WriteFile(fakePDF, []byte(`{
+		"metadata": {
+			"title": "Fake PDF",
+			"conformsTo": "https://readium.org/webpub-manifest/profiles/pdf",
+			"numberOfPages": 50000
+		},
+		"readingOrder": [{"href": "page.png", "type": "image/png"}]
+	}`), 0o644))
+	fbBuilder, err := parseFileAsset(t, nil, filepath.ToSlash(fakePDF), &mediatype.ReadiumWebpubManifest)
+	require.NoError(t, err)
+	fbPub := fbBuilder.Build()
+	defer fbPub.Close()
+	assert.Len(t, fbPub.Positions(t.Context()), 1)
+
+	// Long non-HTTP absolute HREF does not copy the URL on failure
+	longFtp := "ftp://example.com/" + strings.Repeat("a", 50_000)
+	ftpLink := manifest.Link{Href: manifest.MustNewHREFFromString(longFtp, false)}
+	allocs := testing.AllocsPerRun(20, func() {
+		r := rp.Get(t.Context(), ftpLink)
+		r.Close()
+	})
+	assert.LessOrEqual(t, allocs, 4.0)
 }

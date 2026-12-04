@@ -127,11 +127,11 @@ func LocalizedStringFromJSON(d any) (*LocalizedString, error) {
 func (l *LocalizedString) UnmarshalJSON(data []byte) error {
 	var d any
 	err := json.Unmarshal(data, &d)
-	if err != nil {
+	if err != nil || d == nil {
 		return err
 	}
 	lr, err := LocalizedStringFromJSON(d)
-	if err != nil {
+	if err != nil || lr == nil {
 		return err
 	}
 	*l = *lr
