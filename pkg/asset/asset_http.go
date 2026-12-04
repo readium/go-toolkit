@@ -1,20 +1,36 @@
 package asset
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
 	"github.com/readium/go-toolkit/pkg/archive"
 	"github.com/readium/go-toolkit/pkg/fetcher"
+	"github.com/readium/go-toolkit/pkg/internal/extensions"
+	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
 	"github.com/readium/go-toolkit/pkg/util/url"
 )
 
-// Represents a publication stored on an Amazon S3-compatible remote server.
+const httpSniffLength = 64 << 10 // 64 KiB
+
+var genericHTTPContentTypes = map[string]struct{}{
+	"application/octet-stream":     {},
+	"binary/octet-stream":          {},
+	"application/x-zip-compressed": {},
+	"application/x-zip":            {},
+	"application/force-download":   {},
+	"application/download":         {},
+	"application/x-download":       {},
+	"application/unknown":          {},
+}
+
+// Represents a publication stored at an HTTP(S) URL.
 type HTTPAsset struct {
 	url    url.AbsoluteURL
 	client *http.Client
@@ -22,8 +38,13 @@ type HTTPAsset struct {
 	mediatype      *mediatype.MediaType
 	knownMediaType *mediatype.MediaType
 
-	fileSize    int64
-	contentType string
+	asked         bool
+	contentLength int64
+	contentType   string
+	start         []byte
+	hasStart      bool
+	startComplete bool
+	manifest      []byte
 }
 
 func HTTP(client *http.Client, url url.AbsoluteURL) *HTTPAsset {
@@ -47,8 +68,8 @@ func (a *HTTPAsset) Name() string {
 	return path.Base(a.url.Path())
 }
 
-func (a *HTTPAsset) head(ctx context.Context) error {
-	if a.fileSize > 0 {
+func (a *HTTPAsset) probe(ctx context.Context) error {
+	if a.asked {
 		return nil
 	}
 
@@ -60,32 +81,117 @@ func (a *HTTPAsset) head(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	method := http.MethodHead
+
+	switch resp.StatusCode {
+	case http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		_ = resp.Body.Close()
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, a.url.String(), nil)
+		if err != nil {
+			return err
+		}
+		resp, err = a.client.Do(req)
+		if err != nil {
+			return err
+		}
+		method = http.MethodGet
+	}
 	defer resp.Body.Close()
 
-	// If it's not code 200, the file doesn't exist
 	if resp.StatusCode != http.StatusOK {
-		return errors.Errorf("HTTP HEAD request failed with status code: %d", resp.StatusCode)
+		return errors.Errorf("HTTP %s request failed with status code: %d", method, resp.StatusCode)
 	}
 
-	// HTTP server *must* support byte range requests
-	arvs := resp.Header.Values("Accept-Ranges")
-	if !slices.Contains(arvs, "bytes") {
-		return errors.New("HTTP server does not support byte range requests")
-	}
-
-	// HTTP server *must* return Content-Length header
-	if resp.ContentLength <= 0 {
-		return errors.New("HTTP server returned zero content length")
-	}
-	a.fileSize = resp.ContentLength
-
-	// A good server will response with the correct content type for the file
+	a.asked = true
+	a.contentLength = resp.ContentLength
 	contentType := resp.Header.Get("Content-Type")
 	if contentType != "application/octet-stream" {
 		a.contentType = contentType
 	}
-
+	if method == http.MethodGet && (a.knownMediaType == nil || a.knownMediaType.IsRwpm()) {
+		a.readStart(resp)
+	}
 	return nil
+}
+
+func (a *HTTPAsset) readStart(resp *http.Response) {
+	head := make([]byte, httpSniffLength)
+	n, err := io.ReadFull(resp.Body, head)
+	start := head[:n]
+	a.start = start
+	a.hasStart = true
+	a.startComplete = err == io.EOF || err == io.ErrUnexpectedEOF
+	if resp.ContentLength >= 0 && a.contentLength < 0 {
+		a.contentLength = resp.ContentLength
+	}
+
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(start, []byte("\xef\xbb\xbf")))
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			a.manifest = start
+			return
+		}
+		full := &extensions.LimitedBuffer{Limit: manifest.MaxManifestSize}
+		_, _ = full.Write(start)
+		if _, cerr := io.Copy(full, resp.Body); cerr == nil && !full.Exceeded {
+			a.manifest = full.Bytes()
+		}
+	}
+}
+
+func tellsNothing(mt *mediatype.MediaType) bool {
+	if mt == nil {
+		return true
+	}
+	if mt.Matches(&mediatype.Binary, &mediatype.ZIP, &mediatype.JSON, &mediatype.Text, &mediatype.XML) {
+		return true
+	}
+	_, generic := genericHTTPContentTypes[strings.ToLower(mt.Type+"/"+mt.SubType)]
+	return generic
+}
+
+func isZIPBytes(b []byte) bool {
+	if len(b) < 4 {
+		return false
+	}
+	sig := string(b[:4])
+	return sig == "PK\x03\x04" || sig == "PK\x05\x06"
+}
+
+func (a *HTTPAsset) sniff(ctx context.Context, mediaTypes, exts []string) *mediatype.MediaType {
+	if !a.hasStart {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.url.String(), nil)
+		if err != nil {
+			return nil
+		}
+		resp, err := a.client.Do(req)
+		if err != nil {
+			return nil
+		}
+		if resp.StatusCode == http.StatusOK {
+			a.readStart(resp)
+		}
+		_ = resp.Body.Close()
+	}
+	if !a.hasStart {
+		return nil
+	}
+	if isZIPBytes(a.start) {
+		if a.startComplete {
+			if mt := mediatype.OfBytes(ctx, a.start, mediaTypes, exts, mediatype.Sniffers); mt != nil {
+				return mt
+			}
+		}
+		return &mediatype.ZIP
+	}
+	if a.manifest != nil {
+		return mediatype.OfBytes(ctx, a.manifest, mediaTypes, exts, mediatype.Sniffers)
+	}
+	size := a.contentLength
+	if size <= 0 {
+		size = -1
+	}
+	return mediatype.OfBytesPrefix(ctx, a.start, size, mediaTypes, exts, mediatype.Sniffers)
 }
 
 // MediaType implements PublicationAsset
@@ -93,16 +199,21 @@ func (a *HTTPAsset) MediaType(ctx context.Context) mediatype.MediaType {
 	if a.mediatype == nil {
 		if a.knownMediaType != nil {
 			a.mediatype = a.knownMediaType
-		} else {
-			if err := a.head(ctx); err == nil {
-				// Note how we are *not* using the file contents to sniff the media type.
-				// We want to avoid unecessary requests at all costs.
-				if a.contentType != "" {
-					a.mediatype = mediatype.OfStringAndExtension(a.contentType, a.url.Extension())
-				} else {
-					a.mediatype = mediatype.OfExtension(a.url.Extension())
+		} else if err := a.probe(ctx); err == nil {
+			var mediaTypes, exts []string
+			if a.contentType != "" {
+				mediaTypes = []string{a.contentType}
+			}
+			if ext := a.url.Extension(); ext != "" {
+				exts = []string{ext}
+			}
+			mt := mediatype.Of(mediaTypes, exts, mediatype.Sniffers)
+			if tellsNothing(mt) {
+				if sniffed := a.sniff(ctx, mediaTypes, exts); sniffed != nil {
+					mt = sniffed
 				}
 			}
+			a.mediatype = mt
 		}
 		if a.mediatype == nil { // Still nothing found
 			a.mediatype = &mediatype.Binary
@@ -135,14 +246,17 @@ func (a *HTTPAsset) CreateFetcher(ctx context.Context, dependencies Dependencies
 	if isDir || !a.MediaType(ctx).IsZIP() {
 		base := ""
 		if !isDir {
-			// There's some problem checking for the file's existance
-			if err := a.head(ctx); err != nil {
+			if err := a.probe(ctx); err != nil {
 				return nil, err
 			}
-
 			base = a.Name()
 		}
-		return fetcher.NewHTTPFetcher(base, a.client, a.url), nil
+		hf := fetcher.NewHTTPFetcher(base, a.client, a.url)
+		if !isDir && a.manifest != nil {
+			hf.PreloadBytes(a.manifest)
+			a.manifest = nil
+		}
+		return hf, nil
 	} else {
 		factory, ok := dependencies.ArchiveFactory.(archive.SchemeSpecificArchiveFactory)
 		if !ok {
@@ -152,7 +266,15 @@ func (a *HTTPAsset) CreateFetcher(ctx context.Context, dependencies Dependencies
 		if !factory.CanOpen(url.SchemeHTTP) && !factory.CanOpen(url.SchemeHTTPS) {
 			return nil, errors.New("provided ArchiveFactory does not support HTTP or HTTPS scheme")
 		}
-
-		return fetcher.NewArchiveFetcherFromURLWithFactoryAndContext(ctx, a.url, factory)
+		arc, err := dependencies.Open(ctx, a.url, "")
+		if err != nil {
+			return nil, err
+		}
+		if a.knownMediaType == nil && (a.mediatype == nil || a.mediatype.Equal(&mediatype.ZIP)) {
+			if sniffed := mediatype.OfArchive(ctx, arc, mediatype.Sniffers); sniffed != nil {
+				a.mediatype = sniffed
+			}
+		}
+		return fetcher.NewArchiveFetcher(arc), nil
 	}
 }

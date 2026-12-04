@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -101,6 +103,46 @@ func TestReadResourceAsStringOwnsReturnedBytes(t *testing.T) {
 	require.Nil(t, err)
 	clear(data)
 	assert.Equal(t, "Chapter 1 日本語", got)
+}
+
+func TestCodeBadRequestAndReadResourceUpTo(t *testing.T) {
+	assert.Equal(t, ResourceErrorCode(http.StatusBadRequest), CodeBadRequest)
+	assert.Equal(t, http.StatusBadRequest, BadRequest(nil).HTTPStatus())
+
+	// ReadResourceAsStringUpTo bounds size (#15)
+	big := &BytesResource{_bytes: bytes.Repeat([]byte("a"), 200)}
+	_, rerr := ReadResourceAsStringUpTo(t.Context(), big, 100)
+	require.NotNil(t, rerr)
+	assert.ErrorIs(t, rerr, ErrResourceTooLarge)
+
+	small := &BytesResource{_bytes: []byte("hello")}
+	s, rerr := ReadResourceAsStringUpTo(t.Context(), small, 100)
+	require.Nil(t, rerr)
+	assert.Equal(t, "hello", s)
+
+	// Empty loader fails on Stream just like Read (#15)
+	emptyLoader := NewBytesResource(manifest.Link{}, func() []byte { return nil })
+	_, rerr = emptyLoader.Stream(t.Context(), io.Discard, 0, 0)
+	assert.NotNil(t, rerr)
+}
+
+func TestReadResourceAsJSONLegacyAndInvalidUTF8(t *testing.T) {
+	mt, err := mediatype.NewOfString("application/json;charset=windows-1252")
+	require.NoError(t, err)
+	res := &BytesResource{
+		link:   manifest.Link{MediaType: &mt},
+		_bytes: []byte(`{"title":"caf` + "\xe9" + `"}`),
+	}
+	obj, rerr := ReadResourceAsJSON(t.Context(), res)
+	require.Nil(t, rerr)
+	assert.Equal(t, "café", obj["title"])
+
+	invalid := &BytesResource{
+		_bytes: []byte(`{"title":"bad` + "\xff" + `byte"}`),
+	}
+	obj2, rerr := ReadResourceAsJSONUpTo(t.Context(), invalid, 1024)
+	require.Nil(t, rerr)
+	assert.Equal(t, "bad\ufffdbyte", obj2["title"])
 }
 
 // readResourceAsStringDecoder retains the original decoding path for output

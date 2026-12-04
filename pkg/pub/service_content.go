@@ -37,7 +37,8 @@ type DefaultContentService struct {
 }
 
 func GetForContentService(ctx context.Context, service ContentService, link manifest.Link) (fetcher.Resource, bool) {
-	if !link.URL(nil, nil).Equivalent(ContentLink.URL(nil, nil)) {
+	u, serviceURL := link.URL(nil, nil), ContentLink.URL(nil, nil)
+	if !mayBeEquivalent(u, serviceURL) || !u.Equivalent(serviceURL) {
 		return nil, false
 	}
 
@@ -63,7 +64,8 @@ func (s DefaultContentService) Links() manifest.LinkList {
 }
 
 func (s DefaultContentService) Get(ctx context.Context, link manifest.Link) (fetcher.Resource, bool) {
-	if !s.public {
+	// Checked before s is made an interface, which copies it to the heap.
+	if !s.public || !mayBeEquivalent(link.URL(nil, nil), ContentLink.URL(nil, nil)) {
 		return nil, false
 	}
 	return GetForContentService(ctx, s, link)

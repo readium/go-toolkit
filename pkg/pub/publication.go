@@ -56,7 +56,9 @@ func (p Publication) JSONManifest() (string, error) {
 
 func (p Publication) PositionsFromManifest(ctx context.Context) []manifest.Locator {
 	// TODO just access the service directly and don't marshal and unmarshal JSON?
-	data, err := fetcher.ReadResourceAsJSON(ctx, p.Get(ctx, PositionsLink))
+	res := p.Get(ctx, PositionsLink)
+	defer res.Close()
+	data, err := fetcher.ReadResourceAsJSONUpTo(ctx, res, manifest.MaxManifestSize)
 	if err != nil || data == nil {
 		return []manifest.Locator{}
 	}
@@ -64,14 +66,17 @@ func (p Publication) PositionsFromManifest(ctx context.Context) []manifest.Locat
 	if !ok {
 		return []manifest.Locator{}
 	}
-	positions, ok := rawPositions.([]map[string]any)
+	rawList, ok := rawPositions.([]any)
 	if !ok {
 		return []manifest.Locator{}
 	}
-	locators := make([]manifest.Locator, len(positions))
-	for i, rl := range positions {
-		locator, _ := manifest.LocatorFromJSON(rl)
-		locators[i] = locator
+	locators := make([]manifest.Locator, 0, len(rawList))
+	for _, raw := range rawList {
+		if rl, ok := raw.(map[string]any); ok {
+			if locator, err := manifest.LocatorFromJSON(rl); err == nil {
+				locators = append(locators, locator)
+			}
+		}
 	}
 	return locators
 }

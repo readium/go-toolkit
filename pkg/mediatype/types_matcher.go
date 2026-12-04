@@ -44,6 +44,7 @@ var knownMatches = map[string]*MediaType{
 	"font/otf":                                             &OTF,
 	"application/pdf":                                      &PDF,
 	"image/png":                                            &PNG,
+	"image/vnd.adobe.photoshop":                            &PSD,
 	"application/vnd.rar":                                  &RAR,
 	"application/audiobook+zip":                            &ReadiumAudiobook,
 	"application/audiobook+json":                           &ReadiumAudiobookManifest,

@@ -490,7 +490,7 @@ func checkUnprotected(m manifest.Manifest) error {
 	var err error
 	check := func(link manifest.Link) {
 		if enc := link.Properties.Encryption(); err == nil && enc != nil && !protection.IsFontObfuscation(enc.Algorithm) {
-			err = errors.Wrapf(ErrAlreadyProtected, "%s is encrypted with %s", link.Href, enc.Algorithm)
+			err = errAlreadyEncrypted(link.Href.String(), *enc)
 		}
 	}
 	walkDeclarations(m, check)

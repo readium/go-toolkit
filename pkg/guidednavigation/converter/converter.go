@@ -7,14 +7,22 @@ import (
 	"github.com/pkg/errors"
 	"github.com/readium/go-toolkit/pkg/fetcher"
 	"github.com/readium/go-toolkit/pkg/guidednavigation"
+	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
 
+// MaxDocumentSize is the size limit of the documents [Do] converts, which it
+// reads whole into memory, as the parsers do the documents of a publication.
+const MaxDocumentSize = extensions.MaxDocumentSize
+
+// Do converts an HTML or XHTML resource into a guided navigation document. It
+// fails with an error wrapping [fetcher.ErrResourceTooLarge] for documents
+// larger than [MaxDocumentSize], which it reads whole into memory.
 func Do(ctx context.Context, resource fetcher.Resource, locator manifest.Locator, opts ...Option) (*guidednavigation.GuidedNavigationDocument, error) {
-	raw, rerr := fetcher.ReadResourceAsString(ctx, resource)
+	raw, rerr := fetcher.ReadResourceAsStringUpTo(ctx, resource, MaxDocumentSize)
 	if rerr != nil {
 		return nil, errors.Wrap(rerr, "failed reading HTML string of "+resource.Link().Href.String())
 	}

@@ -8,11 +8,17 @@ import (
 	"github.com/pkg/errors"
 	"github.com/readium/go-toolkit/pkg/content/element"
 	"github.com/readium/go-toolkit/pkg/fetcher"
+	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
+
+// MaxDocumentSize is the size limit of the documents [HTMLContentIterator]
+// iterates, which it reads whole into memory: beyond it, iterating them fails
+// with an error wrapping [fetcher.ErrResourceTooLarge].
+const MaxDocumentSize = extensions.MaxDocumentSize
 
 type HTMLContentIterator struct {
 	resource        fetcher.Resource
@@ -37,7 +43,7 @@ func NewHTML(resource fetcher.Resource, locator manifest.Locator) *HTMLContentIt
 
 func HTMLFactory() ResourceContentIteratorFactory {
 	return func(resource fetcher.Resource, locator manifest.Locator) Iterator {
-		if resource.Link().MediaType.Matches(&mediatype.HTML, &mediatype.XHTML) {
+		if mt := resource.Link().MediaType; mt != nil && resource.Link().MediaType.Matches(&mediatype.HTML, &mediatype.XHTML) {
 			return NewHTML(resource, locator)
 		}
 		return nil
@@ -128,7 +134,7 @@ func (it *HTMLContentIterator) elements(ctx context.Context) (*ParsedElements, e
 }
 
 func (it *HTMLContentIterator) parseElements(ctx context.Context) (*ParsedElements, error) {
-	raw, rerr := fetcher.ReadResourceAsString(ctx, it.resource)
+	raw, rerr := fetcher.ReadResourceAsStringUpTo(ctx, it.resource, MaxDocumentSize)
 	if rerr != nil {
 		return nil, errors.Wrap(rerr, "failed reading HTML string of "+it.resource.Link().Href.String())
 	}

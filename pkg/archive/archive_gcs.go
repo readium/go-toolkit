@@ -3,7 +3,6 @@
 package archive
 
 import (
-	"archive/zip"
 	"context"
 	"io"
 
@@ -13,8 +12,9 @@ import (
 )
 
 type GCSArchiveFactory struct {
-	client *storage.Client
-	config RemoteArchiveConfig
+	client  *storage.Client
+	config  RemoteArchiveConfig
+	options *ZIPOptions
 }
 
 // Open implements ArchiveFactory
@@ -41,18 +41,7 @@ func (e GCSArchiveFactory) Open(ctx context.Context, location url.URL, password 
 
 	// Setup remote ZIP archive reading
 	rdr := newRemoteZIPAdapter(RemoteArchiveReaderFromGCS(handle, attrs), e.config)
-	r, err := zip.NewReader(rdr, attrs.Size)
-	if err != nil {
-		return nil, err
-	}
-	rdr.makeReady()
-
-	return &gozipArchive{
-		zip:           r,
-		minimizeReads: true,
-		closer:        rdr.Close,
-		size:          attrs.Size,
-	}, nil
+	return openRemoteZIP(ctx, rdr, attrs.Size, e.options)
 }
 
 // CanOpen implements SchemeSpecificArchiveFactory
@@ -74,6 +63,16 @@ func NewGCSArchiveFactory(client *storage.Client, config RemoteArchiveConfig) GC
 	return GCSArchiveFactory{
 		client: client,
 		config: config,
+	}
+}
+
+// NewGCSArchiveFactoryWithOptions returns a factory of remote GCS ZIP archives
+// opened with the given options.
+func NewGCSArchiveFactoryWithOptions(client *storage.Client, config RemoteArchiveConfig, options ZIPOptions) GCSArchiveFactory {
+	return GCSArchiveFactory{
+		client:  client,
+		config:  config,
+		options: &options,
 	}
 }
 

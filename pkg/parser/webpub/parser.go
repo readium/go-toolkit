@@ -2,6 +2,7 @@ package webpub
 
 import (
 	"context"
+	stderrors "errors"
 	"net/http"
 	"path"
 	"strings"
@@ -17,15 +18,76 @@ import (
 	"github.com/readium/go-toolkit/pkg/util/url"
 )
 
+// ErrRemoteResourceRefused is the cause of the failure of a resource at an
+// absolute HTTP(S) HREF that the host refused: see [WithRemoteResources].
+var ErrRemoteResourceRefused = stderrors.New("remote resource refused")
+
+// Option configures a [WebPubParser].
+type Option func(*WebPubParser)
+
+// WithLocalParentDirectories lets the resources of a bare manifest on the
+// local file system be looked up as far as levels directories above the
+// manifest's own, through HREFs such as `../audio/track.mp3`.
+//
+// By default, they are looked up in the manifest's directory only: a manifest
+// is free to climb, and the publication would otherwise be rooted wherever its
+// HREFs reach, making any file of the disk, declared or not, one of its
+// resources. HREFs climbing further than allowed are kept as they are, and
+// their resources are not found. A manifest whose location is a relative URL
+// is taken for one on the local file system. Manifests on HTTP(S), S3 or GCS
+// are rooted at the topmost directory their HREFs reach, as before.
+func WithLocalParentDirectories(levels int) Option {
+	return func(p *WebPubParser) {
+		p.localParentLevels = max(levels, 0)
+	}
+}
+
+// WithRemoteResources decides which absolute HTTP(S) HREFs of a bare manifest
+// are fetched with the parser's HTTP client: allow is called with the
+// manifest's location and the resource's URL each time the publication's
+// fetcher is asked for such a resource, before any request for it, and a
+// resource it refuses fails as forbidden, with [ErrRemoteResourceRefused] for
+// its cause, without any request. A host can for instance refuse every remote
+// resource of a manifest on the local file system. By default, every absolute
+// HTTP(S) HREF is fetched.
+func WithRemoteResources(allow func(manifest url.URL, resource url.AbsoluteURL) bool) Option {
+	return func(p *WebPubParser) {
+		p.allowRemote = allow
+	}
+}
+
 // Parses any Readium Web Publication package or manifest, e.g. WebPub, Audiobook, DiViNa, LCPDF...
 type WebPubParser struct {
-	client *http.Client
+	client            *http.Client
+	localParentLevels int
+	allowRemote       func(manifest url.URL, resource url.AbsoluteURL) bool
 }
 
 func NewParser(client *http.Client) WebPubParser {
-	return WebPubParser{
+	return NewParserWithOptions(client)
+}
+
+// NewParserWithOptions returns a parser like [NewParser], configured with opts.
+func NewParserWithOptions(client *http.Client, opts ...Option) WebPubParser {
+	p := WebPubParser{
 		client: client,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&p)
+		}
+	}
+	return p
+}
+
+func isLocal(u url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if abs, ok := u.(url.AbsoluteURL); ok {
+		return abs.IsFile()
+	}
+	return true
 }
 
 // Parse implements PublicationParser
@@ -94,6 +156,11 @@ func (p WebPubParser) Parse(ctx context.Context, a asset.PublicationAsset, f fet
 		})
 
 		location := relativeAsset.Location()
+		// On the local file system, no higher than the host allows.
+		contained := isLocal(location) && maxUp > p.localParentLevels
+		if contained {
+			maxUp = p.localParentLevels
+		}
 		rootRef := "./"
 		if maxUp > 0 {
 			rootRef = strings.Repeat("../", maxUp)
@@ -120,6 +187,11 @@ func (p WebPubParser) Parse(ctx context.Context, a asset.PublicationAsset, f fet
 				if u.Path() == "" {
 					return h
 				}
+				// An HREF climbing above the root the host allows is left as it is, and
+				// isn't found: made relative to the root, its excess `..` would be dropped.
+				if contained && parentEscapeDepth(h) > maxUp {
+					return h
+				}
 				rel := root.Relativize(dir.Resolve(u))
 				if _, ok := rel.(url.AbsoluteURL); ok {
 					// The HREF points outside the publication root: an absolute URL
@@ -140,17 +212,19 @@ func (p WebPubParser) Parse(ctx context.Context, a asset.PublicationAsset, f fet
 		lFetcher = &manifestResourceFetcher{
 			relative: relativeFetcher,
 			client:   p.client,
+			location: location,
+			allow:    p.allowRemote,
 		}
 	}
 
 	serviceFactories := make(map[pub.ServiceName]pub.ServiceFactory)
 
 	switch {
-	case m.ConformsTo(manifest.ProfilePDF):
-		// The positions service only supports a single PDF in the reading order.
-		if len(m.ReadingOrder) == 1 {
-			serviceFactories[pub.PositionsService_Name] = pdf.PositionsServiceFactory()
-		}
+	case len(m.ReadingOrder) == 1 && m.ReadingOrder.AllMatchMediaType(&mediatype.PDF):
+		// The positions service only supports a single PDF in the reading order. It
+		// is chosen by the reading order rather than by the profiles the manifest
+		// claims: it counts the pages of a PDF document.
+		serviceFactories[pub.PositionsService_Name] = pdf.PositionsServiceFactory()
 	case m.ConformsTo(manifest.ProfileDivina):
 		serviceFactories[pub.PositionsService_Name] = pub.PerResourcePositionsServiceFactory(mediatype.MustNewOfString("image/*"))
 	case m.ConformsTo(manifest.ProfileEPUB):
@@ -159,11 +233,7 @@ func (p WebPubParser) Parse(ctx context.Context, a asset.PublicationAsset, f fet
 
 	// Guided navigation for (X)HTML contents in the reading order or the resources,
 	// and media overlays for items with SMIL alternates. Both factories create no
-	// service when the publication has nothing for them. The guided navigation
-	// service replaces the content service:
-	// serviceFactories[pub.ContentService_Name] = pub.DefaultContentServiceFactory([]iterator.ResourceContentIteratorFactory{
-	// 	iterator.HTMLFactory(),
-	// })
+	// service when the publication has nothing for them.
 	serviceFactories[pub.GuidedNavigationService_Name] = pub.HTMLGuidedNavigationServiceFactory()
 	serviceFactories[pub.MediaOverlayService_Name] = epub.MediaOverlayFactory()
 

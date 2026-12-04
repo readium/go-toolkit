@@ -8,6 +8,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"golang.org/x/net/idna"
@@ -193,6 +195,20 @@ func (u RelativeURL) Relativize(url URL) URL {
 	return url
 }
 
+const upperhex = "0123456789ABCDEF"
+
+func unhex(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
 // normalizePathEscapes decodes unreserved characters and uppercases other
 // escapes. Reserved characters keep their meaning as encoded path data.
 func normalizePathEscapes(raw string) string {
@@ -200,19 +216,22 @@ func normalizePathEscapes(raw string) string {
 		return raw
 	}
 	var out strings.Builder
+	out.Grow(len(raw))
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != '%' || i+2 >= len(raw) {
 			out.WriteByte(raw[i])
 			continue
 		}
-		escaped := raw[i : i+3]
-		d, err := gurl.PathUnescape(escaped)
-		if err != nil {
-			out.WriteString(escaped)
-		} else if c := d[0]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", rune(c)) {
+		hi, okHi := unhex(raw[i+1])
+		lo, okLo := unhex(raw[i+2])
+		if c := hi<<4 | lo; !okHi || !okLo {
+			out.WriteString(raw[i : i+3])
+		} else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' {
 			out.WriteByte(c)
 		} else {
-			out.WriteString(strings.ToUpper(escaped))
+			out.WriteByte('%')
+			out.WriteByte(upperhex[hi])
+			out.WriteByte(upperhex[lo])
 		}
 		i += 2
 	}
@@ -392,12 +411,68 @@ func (u AbsoluteURL) Normalize() URL {
 	}
 
 	res.Scheme = SchemeFromString(res.Scheme).String()
-	asciiHost, err := idna.ToASCII(res.Host)
-	if err == nil {
-		res.Host = asciiHost
+	// The host name alone is put through IDNA, or its port would be encoded
+	// in its last label, and an IP literal is left as it is. Its case is
+	// lowered first: a host name is compared regardless of case (RFC 3986,
+	// section 6.2.2.1), and Punycode, which maps nothing, writes a capital
+	// letter as a character of its own.
+	if host := res.Hostname(); mayBeDNSName(host) && !strings.HasPrefix(res.Host, "[") {
+		lower := lowerHost(host)
+		asciiHost, err := idna.ToASCII(lower)
+		if err != nil {
+			asciiHost = lower
+		}
+		if asciiHost != host {
+			// The port, or a colon without one, is kept as it is.
+			res.Host = asciiHost + res.Host[len(host):]
+		}
 	}
 
 	return AbsoluteURL{url: &res, scheme: Scheme(res.Scheme), normalized: true}
+}
+
+func mayBeDNSName(host string) bool {
+	if len(host) == 0 || len(host) > extensions.MaxHostLength {
+		return false
+	}
+	for rest := host; ; {
+		label, after, more := strings.Cut(rest, ".")
+		if len(label) > extensions.MaxLabelLength && utf8.RuneCountInString(label) > extensions.MaxLabelLength {
+			return false
+		}
+		if !more {
+			return true
+		}
+		rest = after
+	}
+}
+
+func lowerHost(host string) string {
+	if !utf8.ValidString(host) {
+		return host
+	}
+	var out strings.Builder
+	changed := false
+	for i, r := range host {
+		lr := r
+		// Leave U+0130 (Latin Capital Letter I With Dot Above) untouched so it
+		// doesn't collapse onto ASCII 'i'.
+		if r != '\u0130' {
+			lr = unicode.ToLower(r)
+		}
+		if lr != r && !changed {
+			changed = true
+			out.Grow(len(host))
+			out.WriteString(host[:i])
+		}
+		if changed {
+			out.WriteRune(lr)
+		}
+	}
+	if !changed {
+		return host
+	}
+	return out.String()
 }
 
 // String implements URL

@@ -14,7 +14,7 @@ import (
 )
 
 type RemoteArchiveConfig struct {
-	Timeout             time.Duration // Timeout for remote requests to read from the archive
+	Timeout             time.Duration // Timeout for remote requests to read from the archive (defaults to 60s when <= 0)
 	CacheAllThreshold   int64         // Threshold for caching the entire ZIP
 	CacheSizeThreshold  int64         // Threshold for caching of a single entry in the ZIP
 	CacheCountThreshold int64         // Threshold for the number of entries in the ZIP to cache
@@ -46,11 +46,17 @@ type readRange struct {
 	Data         []byte   // File body
 }
 
-// Read ZIP archives from the a remote location efficiently
+type openingRange struct {
+	offset int64
+	data   []byte
+}
+
+// Read ZIP archives from a remote location efficiently
 type remoteZIPAdapter struct {
-	rdr      RemoteArchiveReader // Remote archive reader
-	zipReady bool                // Is the ZIP file opened by Go's zip reader?
-	timeout  time.Duration       // // Timeout for remote requests to read from the archive
+	rdr         RemoteArchiveReader // Remote archive reader
+	zipReady    bool                // Is the ZIP file opened by Go's zip reader?
+	openContext context.Context     // Caller context used while opening the archive
+	timeout     time.Duration       // Timeout for remote requests to read from the archive
 
 	cacheAllThreshold   int64        // Threshold for caching the entire ZIP
 	cacheSizeThreshold  int64        // Threshold for caching of a single entry in the ZIP
@@ -62,6 +68,35 @@ type remoteZIPAdapter struct {
 	// No mutex here, because it's only set once during the ZIP opening procedure
 	zipTail     []byte
 	zipTailSize int64
+	opening     []openingRange
+}
+
+func (r *remoteZIPAdapter) context() context.Context {
+	if !r.zipReady && r.openContext != nil {
+		return r.openContext
+	}
+	return context.Background()
+}
+
+func (r *remoteZIPAdapter) readOpened(p []byte, off int64) (int, bool) {
+	var total int
+	for len(p) > 0 {
+		var matched bool
+		for _, rng := range r.opening {
+			if off >= rng.offset && off < rng.offset+int64(len(rng.data)) {
+				n := copy(p, rng.data[off-rng.offset:])
+				p = p[n:]
+				off += int64(n)
+				total += n
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return 0, false
+		}
+	}
+	return total, true
 }
 
 func (r *remoteZIPAdapter) cacheAll() bool {
@@ -91,7 +126,7 @@ func (r *remoteZIPAdapter) ReadAt(p []byte, off int64) (int, error) {
 	}
 
 	// Limited amount of time to perform the read
-	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+	ctx, cancel := context.WithTimeout(r.context(), r.timeout)
 	defer cancel()
 
 	if r.cacheAll() { // Read from a complete in-memory copy of the publication
@@ -114,6 +149,9 @@ func (r *remoteZIPAdapter) ReadAt(p []byte, off int64) (int, error) {
 
 	// Special accomodation to speed up zip reader scanning the end of the file for the central directory
 	if !r.zipReady {
+		if n, ok := r.readOpened(p, off); ok {
+			return n, nil
+		}
 		tailOffset := r.rdr.Size() - r.zipTailSize
 		newOff := off - tailOffset
 
@@ -364,7 +402,9 @@ func (r *remoteZIPAdapter) cacheHeader(off int64, header [30]byte) {
 
 func (r *remoteZIPAdapter) makeReady() {
 	r.zipReady = true
+	r.openContext = nil
 	r.zipTail = nil
+	r.opening = nil
 }
 
 func (r *remoteZIPAdapter) Close() error {
@@ -378,13 +418,16 @@ func newRemoteZIPAdapter(rdr RemoteArchiveReader, config RemoteArchiveConfig) *r
 	if config.Empty() {
 		config = NewDefaultRemoteArchiveConfig()
 	}
+	if config.Timeout <= 0 {
+		config.Timeout = NewDefaultRemoteArchiveConfig().Timeout
+	}
 	r := &remoteZIPAdapter{
 		rdr:                 rdr,
 		timeout:             config.Timeout,
 		cacheSizeThreshold:  config.CacheSizeThreshold,
 		cacheCountThreshold: config.CacheCountThreshold,
 		cacheAllThreshold:   config.CacheAllThreshold,
-		zipTailSize:         min(65*1024, rdr.Size()), // 65KB
+		zipTailSize:         min(65*1024+1024, rdr.Size()), // 66 KiB covers max comment + EOCD + ZIP64 locator
 	}
 
 	return r

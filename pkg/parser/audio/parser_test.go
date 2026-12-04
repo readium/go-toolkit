@@ -1,6 +1,8 @@
 package audio
 
 import (
+	"archive/zip"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,7 +10,9 @@ import (
 
 	"github.com/readium/go-toolkit/pkg/archive"
 	"github.com/readium/go-toolkit/pkg/asset"
+	"github.com/readium/go-toolkit/pkg/fetcher"
 	"github.com/readium/go-toolkit/pkg/manifest"
+	"github.com/readium/go-toolkit/pkg/mediatype"
 	"github.com/readium/go-toolkit/pkg/pub"
 	"github.com/readium/go-toolkit/pkg/util/url"
 	"github.com/stretchr/testify/assert"
@@ -402,13 +406,93 @@ func TestAudioRejectsNonAudioArchive(t *testing.T) {
 
 func TestAudioErrorsWhenNoAudioFile(t *testing.T) {
 	dir := t.TempDir()
-	// ".txt" is an accepted "extra" extension (e.g. liner notes) but is not an
-	// actual audio track, so the parser accepts the asset yet finds nothing to
-	// add to the reading order.
+	// A plain directory with only liner notes and no audio files is declined so
+	// that audio.NewParser() can take precedence without claiming non-audiobooks.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "liner-notes.txt"), []byte("Robert Lynd"), 0o644))
-
 	b, err := parseAudio(t, dir)
+	assert.NoError(t, err)
 	assert.Nil(t, b)
-	require.Error(t, err)
+
+	// A ZAB archive explicitly typed as an audiobook returns ErrNoAudioFile when
+	// it holds no audio tracks.
+	zabFile := filepath.Join(dir, "empty.zab")
+	out, err := os.Create(zabFile)
+	require.NoError(t, err)
+	zw := zip.NewWriter(out)
+	w, err := zw.Create("liner-notes.txt")
+	require.NoError(t, err)
+	_, err = w.Write([]byte("Robert Lynd"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	require.NoError(t, out.Close())
+
+	b, err = parseAudio(t, zabFile)
+	assert.Nil(t, b)
+	require.ErrorIs(t, err, ErrNoAudioFile)
 	assert.EqualError(t, err, "no audio file found in the publication")
+}
+
+type countingFetcher struct {
+	fetcher.Fetcher
+	linksCalls int
+}
+
+func (f *countingFetcher) Links(ctx context.Context) (manifest.LinkList, error) {
+	f.linksCalls++
+	return f.Fetcher.Links(ctx)
+}
+
+func TestAudioFixesNaturalOrderSingleListAndAccepts(t *testing.T) {
+	zabFile := filepath.Join(t.TempDir(), "tracks.zab")
+	out, err := os.Create(zabFile)
+	require.NoError(t, err)
+	zw := zip.NewWriter(out)
+	for _, name := range []string{"Track 10.mp3", "Track 2.mp3", "Track 1.mp3", "playlist.m3u"} {
+		w, err := zw.Create(name)
+		require.NoError(t, err)
+		data := []byte("audio")
+		if name == "playlist.m3u" {
+			data = []byte("Track 1.mp3\nTrack 2.mp3\nTrack 10.mp3\n")
+		}
+		_, err = w.Write(data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	require.NoError(t, out.Close())
+
+	u, err := url.FromFilepath(zabFile)
+	require.NoError(t, err)
+	a := asset.FileWithMediaType(u, &mediatype.ZAB)
+	rawFet, err := a.CreateFetcher(t.Context(), asset.Dependencies{
+		ArchiveFactory: archive.NewArchiveFactory(),
+	}, "")
+	require.NoError(t, err)
+	defer rawFet.Close()
+
+	cf := &countingFetcher{Fetcher: rawFet}
+	b, err := NewRichParser().Parse(t.Context(), a, cf)
+	require.NoError(t, err)
+	require.NotNil(t, b)
+	assert.Equal(t, 1, cf.linksCalls, "Rich AudioParser should list fetcher once")
+	assert.Equal(t, []string{"Track 1.mp3", "Track 2.mp3", "Track 10.mp3"}, readingOrderFilenames(b.Manifest.ReadingOrder))
+
+	// Declines CBZ even if given first
+	cbzAsset := asset.FileWithMediaType(u, &mediatype.CBZ)
+	cbzRes, err := NewParser().Parse(t.Context(), cbzAsset, rawFet)
+	assert.NoError(t, err)
+	assert.Nil(t, cbzRes)
+
+	// Cover service nil-safe and allocation-free on non-matching links
+	svc := coverService{
+		link: manifest.Link{Href: manifest.MustNewHREFFromString(coverHref+".jpg", false)},
+		data: []byte("jpg"),
+	}
+	_, ok := svc.Get(t.Context(), manifest.Link{})
+	assert.False(t, ok)
+
+	chapterLink := manifest.Link{Href: manifest.MustNewHREFFromString("Track%201.mp3", false)}
+	allocs := testing.AllocsPerRun(20, func() {
+		_, _ = svc.Get(t.Context(), chapterLink)
+	})
+	assert.Equal(t, 0.0, allocs)
 }

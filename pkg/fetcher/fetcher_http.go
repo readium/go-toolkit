@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	gourl "net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -21,9 +22,12 @@ import (
 )
 
 type HTTPFetcher struct {
-	href   string
-	client *http.Client
-	url    url.AbsoluteURL
+	name      string
+	link      manifest.HREF
+	linkErr   error
+	client    *http.Client
+	url       url.AbsoluteURL
+	preloaded atomic.Pointer[[]byte]
 
 	// sizes shares resource sizes (resolved URL -> int64) across the resources
 	// created by Get, so serving many requests for the same resource — every
@@ -32,25 +36,50 @@ type HTTPFetcher struct {
 	sizes sync.Map
 }
 
+// NewHTTPFetcher creates a fetcher of the resources at url, whose links start
+// with href (a decoded path, such as the file name of url, or the file name of
+// url percent-escaped as in a URL).
 func NewHTTPFetcher(href string, client *http.Client, url url.AbsoluteURL) *HTTPFetcher {
 	if client == nil {
 		panic("HTTPFetcher requires a non-nil client")
 	}
+	name := href
+	if file := url.Filename(); file != "" && href != file {
+		if unescaped, err := gourl.PathUnescape(href); err == nil && unescaped == file {
+			name = file
+		}
+	}
+	link, linkErr := fileHREF(name)
 	return &HTTPFetcher{
-		href:   href,
-		client: client,
-		url:    url.Clone(),
+		name:    name,
+		link:    link,
+		linkErr: linkErr,
+		client:  client,
+		url:     url.Clone(),
+	}
+}
+
+// PreloadBytes supplies bytes already fetched while probing the URL (e.g. a
+// manifest read during content sniffing) to serve once for a whole unpinned
+// read of the fetcher's root resource, avoiding a duplicate GET.
+func (f *HTTPFetcher) PreloadBytes(data []byte) {
+	if data != nil {
+		cp := bytes.Clone(data)
+		f.preloaded.Store(&cp)
 	}
 }
 
 // Links implements Fetcher
 func (f *HTTPFetcher) Links(ctx context.Context) (manifest.LinkList, error) {
+	if f.linkErr != nil {
+		return nil, f.linkErr
+	}
 	// It's impossible to determine what the items in a folder are on a remote HTTP server
 	// This limits the parsers' abilities to realize that a folder is a certain type of publication
 	if strings.HasSuffix(f.url.Path(), "/") {
 		// Folder
 		return manifest.LinkList{{
-			Href:      manifest.NewHREF(url.MustURLFromString(f.href)),
+			Href:      f.link,
 			MediaType: &mediatype.Binary,
 		}}, nil
 	}
@@ -66,7 +95,7 @@ func (f *HTTPFetcher) Links(ctx context.Context) (manifest.LinkList, error) {
 	}
 
 	return manifest.LinkList{{
-		Href:      manifest.NewHREF(url.MustURLFromString(f.href)),
+		Href:      f.link,
 		MediaType: mt,
 	}}, nil
 }
@@ -74,7 +103,13 @@ func (f *HTTPFetcher) Links(ctx context.Context) (manifest.LinkList, error) {
 // Get implements Fetcher
 func (f *HTTPFetcher) Get(ctx context.Context, link manifest.Link) Resource {
 	linkHref := link.Href.String()
-	if after, ok := strings.CutPrefix(linkHref, f.href); ok {
+	after, ok := strings.CutPrefix(linkHref, f.link.String())
+	if !ok && f.name != "" {
+		if p, local := localPath(link); local && path.Clean(p) == path.Clean(f.name) {
+			after, ok = "", true
+		}
+	}
+	if ok && f.linkErr == nil {
 		rurl, err := url.RelativeURLFromString(after)
 		if err == nil {
 			resolved := f.url.Resolve(rurl).(url.AbsoluteURL)
@@ -82,17 +117,22 @@ func (f *HTTPFetcher) Get(ctx context.Context, link manifest.Link) Resource {
 			// not let an incoming request reach a path outside the fetcher's location.
 			// Relativize returns a relative URL only when [resolved] is under [f.url].
 			if _, ok := f.url.Relativize(resolved).(url.RelativeURL); ok {
+				var preloaded *atomic.Pointer[[]byte]
+				if after == "" {
+					preloaded = &f.preloaded
+				}
 				return &httpResource{
-					link:   link,
-					client: f.client,
-					url:    resolved,
-					sizes:  &f.sizes,
+					link:      link,
+					client:    f.client,
+					url:       resolved,
+					sizes:     &f.sizes,
+					preloaded: preloaded,
 				}
 			}
 		}
 	}
 
-	return NewFailureResource(link, NotFound(errors.New("couldn't find "+linkHref+" in HTTPFetcher paths")))
+	return NewFailureResource(link, NotFound(&notFoundError{linkHref, "HTTPFetcher"}))
 }
 
 func (f *HTTPFetcher) Close() {
@@ -123,8 +163,9 @@ type httpResource struct {
 	client *http.Client
 	url    url.AbsoluteURL
 
-	pinned atomic.Bool
-	sizes  *sync.Map
+	pinned    atomic.Bool
+	sizes     *sync.Map
+	preloaded *atomic.Pointer[[]byte]
 }
 
 // Link implements Resource
@@ -219,11 +260,20 @@ func (r *httpResource) Stream(ctx context.Context, w io.Writer, start, end int64
 	if !valid {
 		return 0, RangeNotSatisfiable(errors.New("end of range smaller than start"))
 	}
+	ranged := start != 0 || end != 0
+	if !ranged && !r.pinned.Load() && r.preloaded != nil {
+		if pre := r.preloaded.Swap(nil); pre != nil {
+			n, werr := w.Write(*pre)
+			if werr != nil {
+				return int64(n), Other(werr)
+			}
+			return int64(n), nil
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.url.String(), nil)
 	if err != nil {
 		return 0, Other(err)
 	}
-	ranged := start != 0 || end != 0
 	if ranged {
 		header := "bytes=" + strconv.FormatInt(start, 10) + "-" + strconv.FormatInt(end, 10)
 		req.Header.Set("Range", header)

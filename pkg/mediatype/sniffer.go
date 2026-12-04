@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"mime"
-	"path/filepath"
 	"strings"
-
-	"github.com/readium/go-toolkit/pkg/internal/extensions"
+	"sync"
 )
 
 type Sniffer func(ctx context.Context, context SnifferContext) *MediaType
@@ -19,8 +17,8 @@ func SniffXHTML(ctx context.Context, context SnifferContext) *MediaType {
 		return &XHTML
 	}
 
-	if cxml := context.ContentAsXML(); cxml != nil {
-		if strings.ToLower(cxml.XMLName.Local) == "html" && strings.Contains(strings.ToLower(cxml.XMLName.Space), "xhtml") {
+	if root := context.contentRootElement(); root != nil {
+		if strings.ToLower(root.Local) == "html" && strings.Contains(strings.ToLower(root.Space), "xhtml") {
 			return &XHTML
 		}
 	}
@@ -34,21 +32,15 @@ func SniffHTML(ctx context.Context, context SnifferContext) *MediaType {
 		return &HTML
 	}
 
-	// [contentAsXml] will fail if the HTML is not a proper XML document, hence the doctype check after this.
-	if cxml := context.ContentAsXML(); cxml != nil {
-		if strings.ToLower(cxml.XMLName.Local) == "html" {
+	// [contentRootElement] will fail if the HTML is not a proper XML document, hence the doctype check after this.
+	if root := context.contentRootElement(); root != nil {
+		if strings.ToLower(root.Local) == "html" {
 			return &HTML
 		}
 	}
 
 	// Check if begins with "<!DOCTYPE html>"
-	s, _ := context.ContentAsString()
-	ts := strings.TrimSpace(s) // Trim space
-	if len(ts) < 15 {          // If less than 15 chars, no use comparing
-		return nil
-	}
-	// Compare the lowercased first 15 characters with the target
-	if strings.ToLower(ts[:15]) == "<!doctype html>" {
+	if context.beginsWithHTMLDoctype() {
 		return &HTML
 	}
 
@@ -79,9 +71,9 @@ func SniffOPDS(ctx context.Context, context SnifferContext) *MediaType {
 	}
 
 	// OPDS 1 (Heavy)
-	if cxml := context.ContentAsXML(); cxml != nil {
-		if cxml.XMLName.Space == "http://www.w3.org/2005/Atom" {
-			switch cxml.XMLName.Local {
+	if root := context.contentRootElement(); root != nil {
+		if root.Space == "http://www.w3.org/2005/Atom" {
+			switch root.Local {
 			case "feed":
 				return &OPDS1
 			case "entry":
@@ -149,10 +141,14 @@ func SniffBitmap(ctx context.Context, context SnifferContext) *MediaType {
 	if context.HasFileExtension("webp") || context.HasMediaType("image/webp") {
 		return &WEBP
 	}
+	if context.HasFileExtension("psd") || context.HasFileExtension("psb") || context.HasMediaType("image/vnd.adobe.photoshop", "image/x-photoshop", "application/x-photoshop") {
+		return &PSD
+	}
 
-	// TODO read magic bytes?
-
-	return nil
+	if context.content == nil || context.hintsTellAKind() {
+		return nil
+	}
+	return bitmapOfSignature(readPrefix(context, 64))
 }
 
 // Sniffs audio files.
@@ -317,7 +313,9 @@ func SniffLPF(ctx context.Context, context SnifferContext) *MediaType {
 		return &LPF
 	}
 	if context.ContainsArchiveEntryAt(ctx, "index.html") {
-		return &LPF
+		if kinds, ok := context.archiveKinds(ctx); !ok || !kinds.comic {
+			return &LPF
+		}
 	}
 
 	if entry := context.ReadArchiveEntryAt(ctx, "publication.json"); entry != nil {
@@ -340,15 +338,29 @@ func SniffLPF(ctx context.Context, context SnifferContext) *MediaType {
 	return nil
 }
 
+var cbz_pictures = map[string]struct{}{
+	"bmp": {}, "dib": {}, "gif": {}, "jif": {}, "jfi": {}, "jfif": {}, "jpg": {},
+	"jpeg": {}, "jpe": {}, "png": {}, "tif": {}, "tiff": {}, "webp": {}, "avif": {},
+	"avifs": {}, "jxl": {}, "psd": {},
+}
+
 // Authorized extensions for resources in a CBZ archive.
 // Reference: https://wiki.mobileread.com/wiki/CBR_and_CBZ
 var cbz_extensions = map[string]struct{}{
 	// Bitmaps
 	"bmp": {}, "dib": {}, "gif": {}, "jif": {}, "jfi": {}, "jfif": {}, "jpg": {},
-	"jpeg": {}, "png": {}, "tif": {}, "tiff": {}, "webp": {}, "avif": {}, "jxl": {},
+	"jpeg": {}, "jpe": {}, "png": {}, "tif": {}, "tiff": {}, "webp": {}, "avif": {},
+	"avifs": {}, "jxl": {}, "psd": {},
 
 	// Metadata
 	"acbf": {}, "xml": {}, "txt": {}, "json": {},
+}
+
+var zab_audio = map[string]struct{}{
+	"aac": {}, "aiff": {}, "aif": {}, "aifc": {}, "alac": {}, "flac": {},
+	"m4a": {}, "m4b": {}, "mp3": {}, "mp4": {}, "m4r": {}, "m4p": {},
+	"ogg": {}, "oga": {}, "mogg": {}, "opus": {}, "wav": {}, "wave": {},
+	"webm": {},
 }
 
 // Authorized extensions for resources in a ZAB archive (Zipped Audio Book).
@@ -361,6 +373,24 @@ var zab_extensions = map[string]struct{}{
 	"smil": {}, "vlc": {}, "wpl": {}, "xspf": {}, "zpl": {}, "cue": {}, "log": {}, // Playlist
 }
 
+var knownExtensionsSet = sync.OnceValue(func() map[string]struct{} {
+	exts := map[string]struct{}{
+		"htm": {}, "xht": {},
+	}
+	for _, mt := range knownMatches {
+		if mt.fileExtension != "" {
+			exts[mt.fileExtension] = struct{}{}
+		}
+	}
+	for ext := range cbz_pictures {
+		exts[ext] = struct{}{}
+	}
+	for ext := range zab_audio {
+		exts[ext] = struct{}{}
+	}
+	return exts
+})
+
 // Sniffs a simple Archive-based format, like Comic Book Archive or Zipped Audio Book.
 // Reference: https://wiki.mobileread.com/wiki/CBR_and_CBZ
 func SniffArchive(ctx context.Context, context SnifferContext) *MediaType {
@@ -371,29 +401,11 @@ func SniffArchive(ctx context.Context, context SnifferContext) *MediaType {
 		return &ZAB
 	}
 
-	if archive, err := context.ContentAsArchive(ctx); err == nil && archive != nil {
-		archiveContainsOnlyExtensions := func(exts map[string]struct{}) bool {
-			for _, zf := range archive.Entries() {
-				if extensions.IsHiddenOrThumbs(zf.Path()) {
-					continue
-				}
-				fext := filepath.Ext(strings.ToLower(zf.Path()))
-				if len(fext) > 1 {
-					fext = fext[1:] // Remove "." from extension
-				}
-				_, contains := exts[fext]
-				if !contains { // File extension not it allowed extensions
-					return false
-				}
-			}
-			return true
-		}
-
-		if archiveContainsOnlyExtensions(cbz_extensions) {
+	if kinds, ok := context.archiveKinds(ctx); ok {
+		if kinds.comic {
 			return &CBZ
 		}
-
-		if archiveContainsOnlyExtensions(zab_extensions) {
+		if kinds.audio {
 			return &ZAB
 		}
 	}

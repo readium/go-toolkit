@@ -51,6 +51,7 @@ type Config struct {
 	OnCreatePublication  OnCreatePublicationFunc        // Called on every parsed [pub.Builder]. It can be used to modify the manifest, the root container or the list of service factories of a [pub.Publication]
 	AddServiceLinks      bool                           // When true, services will add their links to the publication manifest. This can also be adjusted for individual services in `OnCreatePublication`
 	ContentProtections   []protection.ContentProtection // Unlock protected publications, e.g. with LCP, using the credentials given to [Streamer.Open]. The first one recognizing a publication's protection unlocks it.
+	WebPubOptions        []webpub.Option                // Configure the default parser of Readium Web Publications, e.g. with [webpub.WithLocalParentDirectories].
 }
 
 type InferA11yMetadata uint8
@@ -77,7 +78,7 @@ func New(config Config) Streamer {
 	defaultParsers := []parser.PublicationParser{
 		epub.NewParser(nil), // TODO pass strategy
 		pdf.NewParser(),
-		webpub.NewParser(config.HttpClient),
+		webpub.NewParserWithOptions(config.HttpClient, config.WebPubOptions...),
 		image.NewParser(),
 		audio.NewRichParser(),
 	}
@@ -99,6 +100,15 @@ func New(config Config) Streamer {
 	}
 }
 
+func sameFetcher(a, b any) (same bool) {
+	defer func() {
+		if recover() != nil {
+			same = false
+		}
+	}()
+	return a == b
+}
+
 // Parses a [Publication] from the given asset.
 func (s Streamer) Open(ctx context.Context, a asset.PublicationAsset, credentials string) (*pub.Publication, error) {
 	fetcher, err := a.CreateFetcher(ctx, asset.Dependencies{
@@ -107,12 +117,39 @@ func (s Streamer) Open(ctx context.Context, a asset.PublicationAsset, credential
 	if err != nil {
 		return nil, err
 	}
+	// Unless the publication is returned, whose Close closes it, what Open
+	// made is closed on the way out, also when a protection, a parser, a hook
+	// or a service panics: what the caller would have closed, had it been
+	// returned, which is the publication, with its services, once built, or
+	// the builder's fetcher, once a parser made one; and the fetcher, or the
+	// one a protection replaced it with, which closes the original, unless it
+	// is the publication's. A fetcher wrapping it, as an EPUB's, closes it as
+	// well: the toolkit's fetchers ignore a second Close.
+	opened := false
+	var builder *pub.Builder
+	var publication *pub.Publication
+	defer func() {
+		if opened {
+			return
+		}
+		var built any
+		switch {
+		case publication != nil && publication.Fetcher != nil:
+			built = publication.Fetcher
+			publication.Close()
+		case builder != nil && builder.Fetcher != nil:
+			built = builder.Fetcher
+			builder.Fetcher.Close()
+		}
+		if !sameFetcher(built, fetcher) {
+			fetcher.Close()
+		}
+	}()
 
 	var protected *protection.ProtectedAsset
 	for _, cp := range s.contentProtections {
 		pa, err := cp.Open(ctx, a, fetcher, credentials)
 		if err != nil {
-			fetcher.Close()
 			return nil, errors.Wrap(err, "failed unlocking protected asset")
 		}
 		if pa != nil {
@@ -124,11 +161,9 @@ func (s Streamer) Open(ctx context.Context, a asset.PublicationAsset, credential
 		}
 	}
 
-	var builder *pub.Builder
-	for _, parser := range s.parsers {
-		pb, err := parser.Parse(ctx, a, fetcher)
+	for _, p := range s.parsers {
+		pb, err := p.Parse(ctx, a, fetcher)
 		if err != nil {
-			fetcher.Close()
 			return nil, errors.Wrap(err, "failed parsing asset")
 		}
 		if pb != nil {
@@ -137,8 +172,7 @@ func (s Streamer) Open(ctx context.Context, a asset.PublicationAsset, credential
 		}
 	}
 	if builder == nil {
-		fetcher.Close()
-		return nil, errors.New("cannot find a parser for this asset")
+		return nil, parser.ErrNoParser
 	}
 
 	if s.addServicelinks {
@@ -149,7 +183,6 @@ func (s Streamer) Open(ctx context.Context, a asset.PublicationAsset, credential
 
 	if protected != nil && protected.OnCreatePublication != nil {
 		if err := protected.OnCreatePublication(builder); err != nil {
-			fetcher.Close()
 			return nil, errors.Wrap(err, "failed unlocking publication")
 		}
 	}
@@ -160,22 +193,22 @@ func (s Streamer) Open(ctx context.Context, a asset.PublicationAsset, credential
 		}
 	}
 
-	pub := builder.Build()
+	publication = builder.Build()
 
-	err = s.inferA11yMetadataInPublication(ctx, pub)
+	err = s.inferA11yMetadataInPublication(ctx, publication)
 	if err != nil {
-		fetcher.Close()
 		return nil, errors.Wrap(err, "failed inferring accessibility metadata in publication")
 	}
 
-	if s.inferPageCount && pub.Manifest.Metadata.NumberOfPages == nil {
-		pageCount := uint(len(pub.Positions(ctx)))
+	if s.inferPageCount && publication.Manifest.Metadata.NumberOfPages == nil {
+		pageCount := uint(len(publication.Positions(ctx)))
 		if pageCount > 0 {
-			pub.Manifest.Metadata.NumberOfPages = &pageCount
+			publication.Manifest.Metadata.NumberOfPages = &pageCount
 		}
 	}
 
-	return pub, nil
+	opened = true
+	return publication, nil
 }
 
 func (s *Streamer) inferA11yMetadataInPublication(ctx context.Context, pub *pub.Publication) error {

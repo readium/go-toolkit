@@ -54,7 +54,7 @@ func TDMFromJSON(rawJSON map[string]any) (*TDM, error) {
 func (t *TDM) UnmarshalJSON(data []byte) error {
 	var d any
 	err := json.Unmarshal(data, &d)
-	if err != nil {
+	if err != nil || d == nil {
 		return err
 	}
 
@@ -64,7 +64,7 @@ func (t *TDM) UnmarshalJSON(data []byte) error {
 	}
 
 	ft, err := TDMFromJSON(mp)
-	if err != nil {
+	if err != nil || ft == nil {
 		return err
 	}
 	*t = *ft

@@ -3,9 +3,14 @@ package mediatype
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
+
+	"github.com/readium/go-toolkit/pkg/archive"
+	"github.com/readium/go-toolkit/pkg/util/url"
 )
 
 type SnifferContent interface {
@@ -40,7 +45,7 @@ func (s *SnifferFileContent) Read() []byte {
 	}
 
 	if of, ok := s.file.(io.ReadSeeker); ok {
-		of.Seek(0, io.SeekStart)
+		_, _ = of.Seek(0, io.SeekStart)
 		data := make([]byte, info.Size())
 		if _, err := io.ReadFull(s.file, data); err != nil {
 			return nil
@@ -49,7 +54,7 @@ func (s *SnifferFileContent) Read() []byte {
 	} else {
 		if s.buffer == nil {
 			s.buffer = make([]byte, info.Size())
-			io.ReadFull(s.file, s.buffer)
+			_, _ = io.ReadFull(s.file, s.buffer)
 		}
 		return s.buffer
 	}
@@ -57,15 +62,50 @@ func (s *SnifferFileContent) Read() []byte {
 
 // Stream implements SnifferContent
 func (s *SnifferFileContent) Stream() io.Reader {
-	if of, ok := s.file.(*os.File); ok {
-		of.Seek(0, io.SeekStart)
-		return bufio.NewReader(s.file)
-	} else {
-		if r := s.Read(); r != nil {
-			return bytes.NewReader(r)
-		}
-		return nil
+	if rs, ok := s.file.(io.ReadSeeker); ok {
+		_, _ = rs.Seek(0, io.SeekStart)
+		return bufio.NewReader(rs)
 	}
+	if r := s.Read(); r != nil {
+		return bytes.NewReader(r)
+	}
+	return nil
+}
+
+type readerAtNopCloser struct {
+	io.ReaderAt
+}
+
+func (readerAtNopCloser) Close() error { return nil }
+
+var errNotAnArchive = errors.New("not an archive")
+
+func (s *SnifferFileContent) openArchive(ctx context.Context, factory archive.ArchiveFactory) (archive.Archive, error) {
+	if s.file == nil {
+		return nil, errNotAnArchive
+	}
+	info, err := s.file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		if _, ok := s.file.(*os.File); !ok {
+			return nil, errNotAnArchive
+		}
+		u, err := url.FromFilepath(s.Name())
+		if err != nil {
+			return nil, err
+		}
+		return factory.Open(ctx, u, "")
+	}
+	if ra, ok := s.file.(io.ReaderAt); ok && info.Mode().IsRegular() {
+		return factory.OpenReader(ctx, readerAtNopCloser{ra}, info.Size(), "", false)
+	}
+	data := s.Read()
+	if data == nil {
+		return nil, errNotAnArchive
+	}
+	return factory.OpenBytes(ctx, data, "")
 }
 
 func (s *SnifferFileContent) Name() string {
@@ -90,7 +130,8 @@ func (s *SnifferFileContent) Name() string {
 
 // Used to sniff a byte array.
 type SnifferBytesContent struct {
-	bytes []byte
+	bytes  []byte
+	prefix bool
 }
 
 func NewSnifferBytesContent(bytes []byte) SnifferBytesContent {

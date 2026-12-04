@@ -46,3 +46,19 @@ func TestMarshalEPUBEncryptionSizeLimit(t *testing.T) {
 	}})
 	assert.EqualError(t, err, "encryption.xml would be larger than 32 MiB, the size limit of readers")
 }
+
+func TestMergeEncryptionMissingAlgorithmAndScheme(t *testing.T) {
+	_, err := MergeEncryption(
+		manifest.Encryption{Scheme: SchemeLCP, Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
+		manifest.Encryption{Scheme: SchemeLCP},
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no algorithm")
+
+	_, err = MergeEncryption(
+		manifest.Encryption{Scheme: SchemeLCP, Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
+		manifest.Encryption{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no scheme")
+}

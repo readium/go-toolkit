@@ -8,7 +8,11 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func ExampleExpand() {
@@ -277,4 +281,47 @@ func TestExpandUnescaped(t *testing.T) {
 			t.Errorf("Expand(%q)\ngot  esc=%q, unesc=%q\nwant esc=%q, unesc=%q", tt.tmpl, esc, unesc, tt.wantEsc, tt.wantUnesc)
 		}
 	}
+}
+
+func TestEmptyExpressionIsAnError(t *testing.T) {
+	_, _, err := Expand("chapter{}", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "empty expression")
+
+	_, err = Values("chapter{}")
+	require.Error(t, err)
+}
+
+func TestEachValue(t *testing.T) {
+	var seen []string
+	err := EachValue("http://example.com/{a,b}{?c,d}", func(name string) bool {
+		seen = append(seen, name)
+		return true
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b", "c", "d"}, seen)
+
+	var stopped []string
+	err = EachValue("http://example.com/{a,b}{}", func(name string) bool {
+		stopped = append(stopped, name)
+		return false
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, stopped)
+}
+
+func TestExpandAllocationsBounded(t *testing.T) {
+	tpl := strings.Repeat("{a}", 1000)
+	allocs := testing.AllocsPerRun(20, func() {
+		esc, unesc, err := Expand(tpl, nil)
+		if err != nil || esc != "" || unesc != "" {
+			t.Fatal(err)
+		}
+	})
+	assert.LessOrEqual(t, allocs, 4.0)
+
+	esc, unesc, err := Expand("http://example.com/{?q}", map[string]string{"q": "a b"})
+	require.NoError(t, err)
+	assert.Equal(t, "http://example.com/?q=a%20b", esc)
+	assert.Equal(t, "http://example.com/?q=a b", unesc)
 }

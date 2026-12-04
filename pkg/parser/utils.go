@@ -11,7 +11,11 @@ import (
 func hrefCommonFirstComponent(links manifest.LinkList) string {
 	latest := ""
 	for _, link := range links {
-		normalized, _, _ := strings.Cut(link.URL(nil, nil).Path(), "/")
+		u := link.URL(nil, nil)
+		if u == nil {
+			return ""
+		}
+		normalized, _, _ := strings.Cut(u.Path(), "/")
 		if latest != "" {
 			if latest != normalized {
 				latest = "" // No distinct prefix
@@ -23,16 +27,28 @@ func hrefCommonFirstComponent(links manifest.LinkList) string {
 	return latest
 }
 
-func GuessPublicationTitleFromFileStructure(ctx context.Context, fetcher fetcher.Fetcher) string { // TODO test for this
+func GuessPublicationTitleFromFileStructure(ctx context.Context, fetcher fetcher.Fetcher) string {
 	links, err := fetcher.Links(ctx)
-	if err != nil || len(links) == 0 {
+	if err != nil {
+		return ""
+	}
+	return GuessPublicationTitleFromLinks(links)
+}
+
+// GuessPublicationTitleFromLinks is [GuessPublicationTitleFromFileStructure]
+// for links already listed: the name of the folder holding every link, or ""
+// when there is none.
+func GuessPublicationTitleFromLinks(links manifest.LinkList) string {
+	if len(links) == 0 {
 		return ""
 	}
 	commonFirstComponent := hrefCommonFirstComponent(links)
 	if commonFirstComponent == "" {
 		return ""
 	}
-	if commonFirstComponent == links[0].Href.String() {
+	// A single file at the root is no folder. The component is decoded, so it is
+	// compared with the decoded path: a file named "a b.png" has the href "a%20b.png".
+	if u := links[0].URL(nil, nil); u == nil || commonFirstComponent == u.Path() {
 		return ""
 	}
 

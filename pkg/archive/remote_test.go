@@ -4,9 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -363,4 +367,148 @@ func TestHTTPArchiveRangeMatchesObject(t *testing.T) {
 	require.Error(t, err)
 	_, err = RemoteArchiveReaderFromHTTP(srv.Client(), u, 12).ReadRange(t.Context(), 2, 2)
 	require.Error(t, err)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func newMemoryRangeClient(data []byte, totalClaim int64, onReq func(*http.Request) error) *http.Client {
+	if totalClaim < 0 {
+		totalClaim = int64(len(data))
+	}
+	return &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if err := req.Context().Err(); err != nil {
+				return nil, err
+			}
+			if onReq != nil {
+				if err := onReq(req); err != nil {
+					return nil, err
+				}
+			}
+			h := make(http.Header)
+			h.Set("Accept-Ranges", "bytes")
+			if req.Method == http.MethodHead {
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        h,
+					ContentLength: totalClaim,
+					Body:          io.NopCloser(bytes.NewReader(nil)),
+					Request:       req,
+				}, nil
+			}
+			rng := strings.TrimPrefix(req.Header.Get("Range"), "bytes=")
+			parts := strings.SplitN(rng, "-", 2)
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end, _ := strconv.ParseInt(parts[1], 10, 64)
+			if end >= totalClaim {
+				end = totalClaim - 1
+			}
+			h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, totalClaim))
+
+			// Map virtual tail onto data when totalClaim > len(data)
+			var slice []byte
+			tailStart := totalClaim - int64(len(data))
+			if start >= tailStart {
+				relStart := start - tailStart
+				relEnd := min(end-tailStart+1, int64(len(data)))
+				if relStart < relEnd {
+					slice = data[relStart:relEnd]
+				}
+			} else if end >= tailStart {
+				zeros := make([]byte, tailStart-start)
+				relEnd := min(end-tailStart+1, int64(len(data)))
+				slice = append(zeros, data[:relEnd]...)
+			} else {
+				slice = make([]byte, min(end-start+1, 64<<10))
+			}
+
+			return &http.Response{
+				StatusCode:    http.StatusPartialContent,
+				Header:        h,
+				ContentLength: int64(len(slice)),
+				Body:          io.NopCloser(bytes.NewReader(slice)),
+				Request:       req,
+			}, nil
+		}),
+	}
+}
+
+func TestRemoteArchiveDirectoryPrefetchAndGuards(t *testing.T) {
+	// 1. Large central directory (>65 KiB) opens in 3 requests (HEAD + tail + directory) (#N8)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := range 1200 {
+		w, err := zw.CreateHeader(&zip.FileHeader{
+			Name:   fmt.Sprintf("chapter_%04d_with_a_fairly_long_entry_filename_padding.txt", i),
+			Method: zip.Store,
+		})
+		require.NoError(t, err)
+		_, _ = w.Write([]byte("ok"))
+	}
+	require.NoError(t, zw.Close())
+	require.Greater(t, buf.Len(), 120<<10)
+
+	var reqCount int
+	client := newMemoryRangeClient(buf.Bytes(), -1, func(*http.Request) error {
+		reqCount++
+		return nil
+	})
+	u, err := url.AbsoluteURLFromString("http://example.test/large.zip")
+	require.NoError(t, err)
+
+	// Also verifies RemoteArchiveConfig with CacheCountThreshold set and Timeout == 0 (#N28)
+	f := NewHTTPArchiveFactory(client, RemoteArchiveConfig{CacheCountThreshold: 8, CacheSizeThreshold: 1024})
+	a, err := f.Open(t.Context(), u, "")
+	require.NoError(t, err)
+	assert.Len(t, a.Entries(), 1200)
+	assert.LessOrEqual(t, reqCount, 3)
+	a.Close()
+
+	// 2. Forged ZIP64 claiming 2^32 entries on a 4 TiB virtual size is refused under 2 MiB (#16 remote)
+	const virtualSize = int64(4) << 40
+	var tail bytes.Buffer
+	end64Off := uint64(virtualSize - directoryEndLen - directory64LocLen - directory64EndLen)
+	var rec64 [directory64EndLen]byte
+	binary.LittleEndian.PutUint32(rec64[0:], directory64EndSig)
+	binary.LittleEndian.PutUint64(rec64[4:], directory64EndLen-12)
+	binary.LittleEndian.PutUint64(rec64[24:], 1<<32) // records on disk
+	binary.LittleEndian.PutUint64(rec64[32:], 1<<32) // total records
+	binary.LittleEndian.PutUint64(rec64[40:], 0)     // dir size 0
+	binary.LittleEndian.PutUint64(rec64[48:], end64Off)
+	tail.Write(rec64[:])
+
+	var loc64 [directory64LocLen]byte
+	binary.LittleEndian.PutUint32(loc64[0:], directory64LocSig)
+	binary.LittleEndian.PutUint64(loc64[8:], end64Off)
+	binary.LittleEndian.PutUint32(loc64[16:], 1)
+	tail.Write(loc64[:])
+
+	var eocd [directoryEndLen]byte
+	binary.LittleEndian.PutUint32(eocd[0:], directoryEndSig)
+	binary.LittleEndian.PutUint16(eocd[8:], 0xffff)
+	binary.LittleEndian.PutUint16(eocd[10:], 0xffff)
+	binary.LittleEndian.PutUint32(eocd[12:], 0xffffffff)
+	binary.LittleEndian.PutUint32(eocd[16:], 0xffffffff)
+	tail.Write(eocd[:])
+
+	badClient := newMemoryRangeClient(tail.Bytes(), virtualSize, nil)
+	_, err = NewHTTPArchiveFactory(badClient, RemoteArchiveConfig{}).Open(t.Context(), u, "")
+	assert.ErrorIs(t, err, zip.ErrFormat)
+
+	// 3. Context cancellation during Open cancels immediately (#N27)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancelClient := newMemoryRangeClient(buf.Bytes(), -1, func(r *http.Request) error {
+		if r.Method == http.MethodGet {
+			cancel()
+			<-r.Context().Done()
+			return r.Context().Err()
+		}
+		return nil
+	})
+	_, err = NewHTTPArchiveFactory(cancelClient, RemoteArchiveConfig{Timeout: time.Minute}).Open(ctx, u, "")
+	assert.ErrorIs(t, err, context.Canceled)
 }

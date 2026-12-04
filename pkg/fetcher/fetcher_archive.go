@@ -17,7 +17,8 @@ import (
 
 // Provides access to entries of an archive.
 type ArchiveFetcher struct {
-	archive archive.Archive
+	archive   archive.Archive
+	closeOnce sync.Once
 }
 
 // fileHREF returns the href of the file at the given path, relative to the
@@ -47,6 +48,37 @@ func (f *ArchiveFetcher) Exhaustive() bool { return true }
 
 // Links implements Fetcher
 func (f *ArchiveFetcher) Links(ctx context.Context) (manifest.LinkList, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var links manifest.LinkList
+	appendEntry := func(af archive.Entry) error {
+		fp := path.Clean(af.Path())
+		href, err := fileHREF(fp)
+		if err != nil {
+			return err
+		}
+		link := manifest.Link{
+			Href: href,
+		}
+		ext := path.Ext(fp)
+		if ext != "" {
+			if mt := mediatype.OfExtension(ext[1:]); mt != nil {
+				link.MediaType = mt
+			}
+		}
+		links = append(links, link)
+		return nil
+	}
+
+	if walker, ok := f.archive.(archive.EntriesWalker); ok {
+		links = make(manifest.LinkList, 0)
+		if err := walker.WalkEntries(ctx, appendEntry); err != nil {
+			return nil, err
+		}
+		return links, nil
+	}
+
 	// Archives whose listing may fail report it: the links of an
 	// incomplete listing aren't exhaustive.
 	var entries []archive.Entry
@@ -58,24 +90,14 @@ func (f *ArchiveFetcher) Links(ctx context.Context) (manifest.LinkList, error) {
 	} else {
 		entries = f.archive.Entries()
 	}
-	links := make(manifest.LinkList, 0, len(entries))
+	links = make(manifest.LinkList, 0, len(entries))
 	for _, af := range entries {
-		fp := path.Clean(af.Path())
-		href, err := fileHREF(fp)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		link := manifest.Link{
-			Href: href,
+		if err := appendEntry(af); err != nil {
+			return nil, err
 		}
-		ext := path.Ext(fp)
-		if ext != "" {
-			mt := mediatype.OfExtension(ext[1:]) // Remove leading "."
-			if mt != nil {
-				link.MediaType = mt
-			}
-		}
-		links = append(links, link)
 	}
 	return links, nil
 }
@@ -115,9 +137,10 @@ func (f *ArchiveFetcher) Get(ctx context.Context, link manifest.Link) Resource {
 	return er
 }
 
-// Close implements Fetcher
+// Close implements Fetcher. The archive is closed once, however many times
+// the fetcher is closed (e.g. through a wrapping fetcher).
 func (f *ArchiveFetcher) Close() {
-	f.archive.Close()
+	f.closeOnce.Do(f.archive.Close)
 }
 
 func NewArchiveFetcher(a archive.Archive) *ArchiveFetcher {

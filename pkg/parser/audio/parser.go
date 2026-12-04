@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/readium/go-toolkit/pkg/asset"
@@ -117,46 +116,55 @@ func NewRichParser(opts ...Option) AudioParser {
 	return p
 }
 
+// ErrNoAudioFile is returned by [AudioParser.Parse], and wrapped by the
+// streamer, when an asset told to be a ZAB holds no audio file. Test for it
+// with [errors.Is].
+var ErrNoAudioFile = errors.New("no audio file found in the publication")
+
 // Parse implements PublicationParser
 func (p AudioParser) Parse(ctx context.Context, asset asset.PublicationAsset, fetcher fetcher.Fetcher) (*pub.Builder, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !p.accepts(ctx, asset, fetcher) {
+	isZAB := asset.MediaType(ctx).Equal(&mediatype.ZAB)
+	links, err := fetcher.Links(ctx)
+	if err != nil {
+		if isZAB {
+			return nil, err
+		}
+		return nil, ctx.Err()
+	}
+	if !p.accepts(ctx, asset, links) {
 		return nil, ctx.Err()
 	}
 
-	links, err := fetcher.Links(ctx)
-	if err != nil {
-		return nil, err
-	}
 	readingOrder := make(manifest.LinkList, 0, len(links))
+	paths := make([]string, 0, len(links))
 	for _, link := range links {
-		path := link.URL(nil, nil).Path()
+		u := link.URL(nil, nil)
+		if u == nil {
+			continue
+		}
+		path := u.Path()
 
 		// Filter out all irrelevant files
-		fext := filepath.Ext(strings.ToLower(path))
-		if len(fext) > 1 {
-			fext = fext[1:] // Remove "." from extension
-		}
-		_, contains := allowed_extensions_audio[fext]
-		if extensions.IsHiddenOrThumbs(path) || !contains {
+		if extensions.IsHiddenOrThumbs(path) || !isAudioFile(path) {
 			continue
 		}
 		readingOrder = append(readingOrder, link)
+		paths = append(paths, path)
 	}
 
 	if len(readingOrder) == 0 {
-		return nil, errors.New("no audio file found in the publication")
+		return nil, ErrNoAudioFile
 	}
 
-	// Sort in alphabetical order
-	sort.Slice(readingOrder, func(i, j int) bool {
-		return readingOrder[i].Href.String() < readingOrder[j].Href.String()
-	})
+	// Sort in natural order of the decoded paths, so that "Track 2.mp3" comes
+	// before "Track 10.mp3". Each path is taken once, rather than at every comparison.
+	extensions.SortByPath(readingOrder, paths)
 
 	// Try to figure out the publication's title
-	title := parser.GuessPublicationTitleFromFileStructure(ctx, fetcher)
+	title := parser.GuessPublicationTitleFromLinks(links)
 	if title == "" {
 		title = asset.Name()
 	}
@@ -176,7 +184,7 @@ func (p AudioParser) Parse(ctx context.Context, asset asset.PublicationAsset, fe
 	// When rich parsing is enabled, probe the audio files for durations,
 	// bitrates, embedded metadata, a cover and a table of contents.
 	if p.rich {
-		coverFactory, caches := p.enrich(ctx, fetcher, &man, maxRetainedBytes, maxPublicationText)
+		coverFactory, caches := p.enrich(ctx, fetcher, links, &man, maxRetainedBytes, maxPublicationText)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -208,17 +216,30 @@ var allowed_extensions_audio = map[string]struct{}{
 	"webm": {},
 }
 
-func (p AudioParser) accepts(ctx context.Context, asset asset.PublicationAsset, fetcher fetcher.Fetcher) bool {
-	if asset.MediaType(ctx).Equal(&mediatype.ZAB) {
+func audioFileExtension(path string) string {
+	return strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+}
+
+func isAudioFile(path string) bool {
+	_, ok := allowed_extensions_audio[audioFileExtension(path)]
+	return ok
+}
+
+func (p AudioParser) accepts(ctx context.Context, asset asset.PublicationAsset, links manifest.LinkList) bool {
+	mt := asset.MediaType(ctx)
+	if mt.Equal(&mediatype.ZAB) {
 		return true
 	}
-	links, err := fetcher.Links(ctx)
-	if err != nil {
-		// TODO log
+	if mt.Equal(&mediatype.CBZ) || mt.Equal(&mediatype.CBR) {
 		return false
 	}
+	hasAudio := false
 	for _, link := range links {
-		path := link.URL(nil, nil).Path()
+		u := link.URL(nil, nil)
+		if u == nil {
+			continue
+		}
+		path := u.Path()
 
 		if extensions.IsHiddenOrThumbs(path) {
 			continue
@@ -226,15 +247,14 @@ func (p AudioParser) accepts(ctx context.Context, asset asset.PublicationAsset, 
 		if link.MediaType != nil && link.MediaType.IsBitmap() {
 			continue
 		}
-		fext := filepath.Ext(strings.ToLower(path))
-		if len(fext) > 1 {
-			fext = fext[1:] // Remove "." from extension
+		fext := audioFileExtension(path)
+		if _, ok := allowed_extensions_audio[fext]; ok {
+			hasAudio = true
+			continue
 		}
-		_, contains1 := allowed_extensions_audio[fext]
-		_, contains2 := allowed_extensions_audio_extra[fext]
-		if !contains1 && !contains2 {
+		if _, ok := allowed_extensions_audio_extra[fext]; !ok {
 			return false
 		}
 	}
-	return true
+	return hasAudio
 }

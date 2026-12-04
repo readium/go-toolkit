@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/readium/go-toolkit/pkg/util/url"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 )
 
 /**
@@ -170,34 +172,96 @@ func ReadResourceAsString(ctx context.Context, r Resource) (string, *ResourceErr
 	return decodeString(r, bin)
 }
 
+// ReadResourceAsStringUpTo is [ReadResourceAsString], reading at most limit
+// bytes of the resource like [ReadResourceUpTo].
+func ReadResourceAsStringUpTo(ctx context.Context, r Resource, limit int64) (string, *ResourceError) {
+	bin, ex := ReadResourceUpTo(ctx, r, limit)
+	if ex != nil {
+		return "", ex
+	}
+	return decodeString(r, bin)
+}
+
+func resourceCharset(r Resource) encoding.Encoding {
+	if mediaType := r.Link().MediaType; mediaType != nil {
+		if cs := mediaType.Charset(); cs != nil {
+			return cs
+		}
+	}
+	return unicode.UTF8
+}
+
+type countingWriter int64
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	*w += countingWriter(len(p))
+	return len(p), nil
+}
+
+type growableWriter interface {
+	io.Writer
+	Grow(n int)
+}
+
+func transformTo(w io.Writer, t transform.Transformer, src []byte) error {
+	var dst [4096]byte
+	for off := 0; off < len(src); {
+		end := min(off+4096, len(src))
+		atEOF := end == len(src)
+		for {
+			nDst, nSrc, err := t.Transform(dst[:], src[off:end], atEOF)
+			if nDst > 0 {
+				if _, werr := w.Write(dst[:nDst]); werr != nil {
+					return werr
+				}
+			}
+			off += nSrc
+			if err == transform.ErrShortDst {
+				continue
+			}
+			if err == transform.ErrShortSrc && !atEOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if off == end {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func decodeInto(w growableWriter, cs encoding.Encoding, bin []byte) error {
+	var size countingWriter
+	if err := transformTo(&size, cs.NewDecoder(), bin); err != nil {
+		return err
+	}
+	w.Grow(int(size))
+	return transformTo(w, cs.NewDecoder(), bin)
+}
+
 // decodeString decodes the content of a resource into a string, from the
 // charset of its media type.
 func decodeString(r Resource, bin []byte) (string, *ResourceError) {
-	var cs encoding.Encoding
-	if mediaType := r.Link().MediaType; mediaType != nil {
-		cs = mediaType.Charset()
-	}
-	if cs == nil {
-		cs = unicode.UTF8
-	}
-	// Valid UTF-8 needs no decoding. Keep the decoder for malformed input so
-	// replacement characters and legacy character encodings remain unchanged.
+	cs := resourceCharset(r)
 	if cs == unicode.UTF8 && utf8.Valid(bin) {
 		return string(bin), nil
 	}
-	utf8bytes, err := cs.NewDecoder().Bytes(bin)
-	if err != nil {
+	var b strings.Builder
+	if err := decodeInto(&b, cs, bin); err != nil {
 		return "", Other(err)
 	}
-	return string(utf8bytes), nil
+	return b.String(), nil
 }
 
 func ReadResourceAsJSON(ctx context.Context, r Resource) (map[string]any, *ResourceError) {
-	str, ex := ReadResourceAsString(ctx, r)
+	bin, ex := r.Read(ctx, 0, 0)
 	if ex != nil {
 		return nil, ex
 	}
-	return parseJSON(str)
+	return parseJSON(r, bin)
 }
 
 // ReadResourceAsJSONUpTo is [ReadResourceAsJSON], reading at most limit bytes
@@ -207,16 +271,19 @@ func ReadResourceAsJSONUpTo(ctx context.Context, r Resource, limit int64) (map[s
 	if ex != nil {
 		return nil, ex
 	}
-	str, ex := decodeString(r, bin)
-	if ex != nil {
-		return nil, ex
-	}
-	return parseJSON(str)
+	return parseJSON(r, bin)
 }
 
-func parseJSON(str string) (map[string]any, *ResourceError) {
+func parseJSON(r Resource, bin []byte) (map[string]any, *ResourceError) {
+	if cs := resourceCharset(r); cs != unicode.UTF8 || !utf8.Valid(bin) {
+		var decoded bytes.Buffer
+		if err := decodeInto(&decoded, cs, bin); err != nil {
+			return nil, Other(err)
+		}
+		bin = decoded.Bytes()
+	}
 	var object map[string]any
-	err := json.Unmarshal([]byte(str), &object)
+	err := json.Unmarshal(bin, &object)
 	if err != nil {
 		return nil, Other(err)
 	}
@@ -278,7 +345,7 @@ type ResourceErrorCode uint16
 
 // Error codes with HTTP equivalents
 const (
-	CodeBadRequest                   ResourceErrorCode = http.StatusBadGateway
+	CodeBadRequest                   ResourceErrorCode = http.StatusBadRequest
 	CodeNotFound                     ResourceErrorCode = http.StatusNotFound
 	CodeForbidden                    ResourceErrorCode = http.StatusForbidden
 	CodeServiceUnavailable           ResourceErrorCode = http.StatusServiceUnavailable

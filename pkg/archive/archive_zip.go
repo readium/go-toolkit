@@ -5,21 +5,69 @@ import (
 	"bufio"
 	"bytes"
 	"compress/flate"
+	"context"
 	"encoding/binary"
+	"hash"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"math"
 	"os"
 	"path"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pkg/errors"
 	"github.com/readium/go-toolkit/pkg/internal/byterange"
 	"github.com/readium/zran"
+	"golang.org/x/text/encoding/charmap"
 )
+
+// ZIPOptions are options of the ZIP archives read with Go's archive/zip.
+type ZIPOptions struct {
+	// Decompressors are registered on the reader of each archive, by
+	// compression method, rather than for the whole process with
+	// zip.RegisterDecompressor, which panics when a method is registered
+	// twice.
+	Decompressors map[uint16]zip.Decompressor
+
+	// DecodeName decodes the name of an entry which the archive doesn't mark
+	// as UTF-8 (zip.File.NonUTF8), e.g. from the code page of the system the
+	// archive was made on. A name which isn't valid UTF-8, once decoded or
+	// when DecodeName is nil, is decoded from code page 437, the original
+	// encoding of ZIP names. DecodeName isn't called when DecodeNames is set.
+	DecodeName func(name string) string
+
+	// DecodeNames decodes all together the names of the entries which the
+	// archive doesn't mark as UTF-8, in central-directory order. A name which
+	// isn't valid UTF-8 once decoded, or when the slice returned isn't as long
+	// as the one given, falls back to code page 437.
+	DecodeNames func(names []string) []string
+}
+
+// GoZIPArchiveConfig describes a ZIP archive read by a zip.Reader made by
+// the caller: see [NewGoZIPArchiveWithConfig].
+type GoZIPArchiveConfig struct {
+	ZIPOptions
+
+	// Size is the size of the archive, as given to zip.NewReader, or 0 when
+	// unknown. It bounds the sizes the entries declare.
+	Size int64
+
+	// Path is the local file the archive is read from, if any, and FileInfo
+	// identifies the file opened at Path, from the Stat of its handle.
+	Path     string
+	FileInfo fs.FileInfo
+
+	// MinimizeReads reads compressed entries whole in one read of their raw
+	// bytes, for an archive whose reads are costly, such as a remote one.
+	MinimizeReads bool
+}
 
 type gozipArchiveEntry struct {
 	file          *zip.File
+	name          string
 	minimizeReads bool
 
 	// archiveSize is the size of the archive, or 0 when unknown. It bounds
@@ -42,6 +90,10 @@ type gozipArchiveEntry struct {
 // whose raw bytes are not the actual content.
 const zipFlagEncrypted = 0x1
 
+// zipFlagDataDescriptor is the general-purpose bit flag marking an entry whose
+// sizes and checksum follow its data.
+const zipFlagDataDescriptor = 0x8
+
 // maxDeflateRatio is the maximum compression ratio of deflate: a 258-byte
 // match takes at least two bits to encode.
 const maxDeflateRatio = 1032
@@ -57,14 +109,38 @@ const maxPreallocation = 64 << 20 // 64 MiB
 // deflate can expand to. They are untrusted, and buffers are allocated from
 // them: a few hundred bytes of crafted archive could otherwise require
 // gigabytes of memory.
+func (e *gozipArchiveEntry) holdsNothing() bool {
+	return e.file.CompressedSize64 == 0 && e.file.UncompressedSize64 == 0
+}
+
+func (e *gozipArchiveEntry) contentSize() int64 {
+	return int64(min(e.file.UncompressedSize64, math.MaxInt64))
+}
+
+func (e *gozipArchiveEntry) readRaw() bool {
+	if e.holdsNothing() {
+		return true
+	}
+	return e.file.Method == zip.Store && e.file.Flags&zipFlagEncrypted == 0
+}
+
 func (e *gozipArchiveEntry) checkSizes() error {
 	f := e.file
+	if f.Flags&zipFlagEncrypted != 0 && !e.holdsNothing() {
+		// Go's reader ignores the flag, and would hand out the bytes as they
+		// are stored.
+		return errors.Wrapf(zip.ErrAlgorithm, "%s: encrypted entry", f.Name)
+	}
+	if strings.HasSuffix(f.Name, "/") && f.UncompressedSize64 != 0 {
+		// Go's reader refuses it too, but only once room is made for it.
+		return errors.Wrapf(zip.ErrFormat, "%s: directory declared with %d bytes", f.Name, f.UncompressedSize64)
+	}
 	if e.archiveSize > 0 && f.CompressedSize64 > uint64(e.archiveSize) {
 		return errors.Wrapf(zip.ErrFormat, "%s: compressed size %d larger than the archive", f.Name, f.CompressedSize64)
 	}
 	switch f.Method {
 	case zip.Store:
-		if f.Flags&zipFlagEncrypted == 0 && f.UncompressedSize64 != f.CompressedSize64 {
+		if f.UncompressedSize64 != f.CompressedSize64 {
 			return errors.Wrapf(zip.ErrFormat, "%s: stored entry of %d bytes declared as %d bytes", f.Name, f.CompressedSize64, f.UncompressedSize64)
 		}
 	case zip.Deflate:
@@ -76,25 +152,90 @@ func (e *gozipArchiveEntry) checkSizes() error {
 }
 
 // readWhole reads exactly size bytes from r, allocating them at once only up
-// to maxPreallocation.
+// to maxPreallocation and growing as content arrives beyond that.
 func readWhole(r io.Reader, size uint64) ([]byte, error) {
-	if size <= maxPreallocation {
-		data := make([]byte, size)
-		if _, err := io.ReadFull(r, data); err != nil {
-			return nil, err
-		}
-		return data, nil
+	if size == 0 {
+		return []byte{}, nil
 	}
-	var buf bytes.Buffer
-	buf.Grow(maxPreallocation)
-	n, err := io.Copy(&buf, io.LimitReader(r, int64(size)))
-	if err != nil {
+	initial := min(size, maxPreallocation)
+	data := make([]byte, initial)
+	if _, err := io.ReadFull(r, data); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return nil, err
 	}
-	if uint64(n) < size {
-		return nil, io.ErrUnexpectedEOF
+	for uint64(len(data)) < size {
+		step := min(uint64(len(data)), size-uint64(len(data)))
+		if uint64(len(data))+step > uint64(math.MaxInt) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		next := make([]byte, uint64(len(data))+step)
+		copy(next, data)
+		if _, err := io.ReadFull(r, next[len(data):]); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		data = next
 	}
-	return buf.Bytes(), nil
+	return data, nil
+}
+
+type shiftedReaderAt struct {
+	offset int64
+	data   []byte
+}
+
+func (s shiftedReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < s.offset {
+		return 0, errors.New("read before shifted section")
+	}
+	rel := off - s.offset
+	if rel >= int64(len(s.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, s.data[rel:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+type checksumReader struct {
+	r    io.Reader
+	file *zip.File
+	hash hash.Hash32
+	read uint64
+	err  error
+}
+
+func (r *checksumReader) Read(b []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.r.Read(b)
+	if n > 0 {
+		r.read += uint64(n)
+		_, _ = r.hash.Write(b[:n])
+	}
+	if err == io.EOF {
+		if r.read != r.file.UncompressedSize64 {
+			err = io.ErrUnexpectedEOF
+		} else if (r.file.CRC32 != 0 || r.file.Flags&zipFlagDataDescriptor != 0) && r.hash.Sum32() != r.file.CRC32 {
+			err = zip.ErrChecksum
+		}
+	}
+	r.err = err
+	return n, err
+}
+
+func (e *gozipArchiveEntry) verified(r io.Reader, raw bool) io.Reader {
+	if !raw {
+		return r
+	}
+	return &checksumReader{r: r, file: e.file, hash: crc32.NewIEEE()}
 }
 
 // hasRawFileAccess reports whether the entry's raw bytes can be served
@@ -120,7 +261,7 @@ func (e *gozipArchiveEntry) streamRawFromFile(w io.Writer, start int64, length i
 	if err != nil {
 		return 0, nil, false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if fi, err := f.Stat(); err != nil || e.fileInfo == nil || !os.SameFile(e.fileInfo, fi) {
 		return 0, nil, false
 	}
@@ -143,6 +284,9 @@ func (e *gozipArchiveEntry) Stable() bool {
 }
 
 func (e *gozipArchiveEntry) Path() string {
+	if e.name != "" {
+		return e.name
+	}
 	return path.Clean(e.file.Name)
 }
 
@@ -175,10 +319,11 @@ func (e *gozipArchiveEntry) CompressedAs(compressionMethod CompressionMethod) bo
 
 // This is a special mode to minimize the number of reads from the underlying reader.
 // It's especially useful when trying to stream the ZIP from a remote file, e.g.
-// cloud storage. It's only enabled when trying to read the entire file and compression
-// is enabled. Care needs to be taken to cover every edge case.
+// cloud storage. It's only enabled when trying to read the entire file and the entry
+// is DEFLATE-compressed (callers feed the raw stream directly to flate/zran).
+// Care needs to be taken to cover every edge case.
 func (e *gozipArchiveEntry) couldMinimizeReads() bool {
-	return e.minimizeReads && e.CompressedLength() > 0
+	return e.minimizeReads && e.file.Method == zip.Deflate && !e.holdsNothing()
 }
 
 func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
@@ -189,17 +334,23 @@ func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 	if err := e.checkSizes(); err != nil {
 		return nil, err
 	}
-	if start != 0 || end != 0 {
+	if e.holdsNothing() {
+		return []byte{}, nil
+	}
+	whole := start == 0 && end == 0
+	if !whole {
 		// Ranges are allocated, so they are clamped to the entry first:
 		// callers may ask for more than there is.
-		size := int64(e.file.UncompressedSize64)
+		size := e.contentSize()
 		if start >= size {
 			return []byte{}, nil
 		}
 		end = min(end, size-1)
+		whole = start == 0 && end == size-1
 	}
 
 	minimizeReads := e.couldMinimizeReads()
+	raw := e.readRaw()
 
 	var f io.Reader
 	var err error
@@ -208,7 +359,7 @@ func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-	} else if e.CompressedLength() == 0 && e.file.Flags&zipFlagEncrypted == 0 {
+	} else if raw {
 		// Raw bytes == content for stored entries; OpenRaw skips the CRC32
 		// pass and returns a seekable reader, so a ranged read seeks to the
 		// range start instead of reading and discarding the prefix — which
@@ -230,8 +381,8 @@ func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 		// If uncompressed size is smaller than 1MB, it's not worth
 		// using deflate random access, because the state itself takes memory.
 		// We also skip using zrand logic if the entire file is being requested,
-		// becaus that means the client probably won't need a partial range
-		if e.file.UncompressedSize64 < ZRandCutoff || (start == 0 && (end == 0 || end == int64(e.file.UncompressedSize64-1))) {
+		// because that means the client probably won't need a partial range.
+		if whole || e.file.UncompressedSize64 < ZRandCutoff {
 			compressedData, err := readWhole(f, e.file.CompressedSize64)
 			if err != nil {
 				return nil, err
@@ -249,9 +400,13 @@ func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 			}
 			e.gm.Unlock()
 
-			compressedData := make([]byte, e.file.CompressedSize64)
-			f.(io.Seeker).Seek(lastCompressedOffset, io.SeekStart)
-			_, err := io.ReadFull(f, compressedData[lastCompressedOffset:])
+			if uint64(lastCompressedOffset) > e.file.CompressedSize64 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			if _, err := f.(io.Seeker).Seek(lastCompressedOffset, io.SeekStart); err != nil {
+				return nil, err
+			}
+			compressedTail, err := readWhole(f, e.file.CompressedSize64-uint64(lastCompressedOffset))
 			if err != nil {
 				return nil, err
 			}
@@ -259,15 +414,11 @@ func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 			// This special reader lets us restore the decompressor state at known offsets
 			// which is useful when a client has already requested previous parts of the file,
 			// such as when a web browser requests subsequent byte ranges for media playback.
-			fzr, err := zran.NewDReader(bytes.NewReader(compressedData)) // Default interval = 1MB, same as current ZRandCutoff
+			sec := io.NewSectionReader(shiftedReaderAt{offset: lastCompressedOffset, data: compressedTail}, 0, int64(min(e.file.CompressedSize64, math.MaxInt64)))
+			fzr, err := zran.NewDReader(sec) // Default interval = 1MB, same as current ZRandCutoff
 			if err != nil {
 				return nil, err
 			}
-			// Note: if an implementor uses the same publication instance for all clients,
-			// this code will lock all clients. This could be problematic and should be
-			// mitigated in a future version. For us to get this far is pretty rare though,
-			// and mainly applies to multimedia that is natively streamed by web browsers and
-			// was also inconveniently compressed by the original author of the ZIP.
 			e.gm.Lock()
 			defer e.gm.Unlock()
 			defer func() {
@@ -282,8 +433,19 @@ func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 		}
 	}
 
-	if start == 0 && end == 0 {
-		return readWhole(f, e.file.UncompressedSize64)
+	if whole {
+		f = e.verified(f, minimizeReads || raw)
+		data, err := readWhole(f, e.file.UncompressedSize64)
+		if err == nil {
+			err = checkEnd(f)
+		}
+		if err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		return data, nil
 	}
 	if start > 0 {
 		if skr, ok := f.(io.Seeker); ok {
@@ -292,16 +454,13 @@ func (e *gozipArchiveEntry) Read(start int64, end int64) ([]byte, error) {
 			_, err = io.CopyN(io.Discard, f, start)
 		}
 		if err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
 			return nil, err
 		}
 	}
-	data := make([]byte, end-start+1)
-	n, err := io.ReadFull(f, data)
-	if n > 0 && err == io.ErrUnexpectedEOF {
-		// Not EOF error if some data was read
-		err = nil
-	}
-	return data[:n], err
+	return readWhole(f, uint64(end-start+1))
 }
 
 func (e *gozipArchiveEntry) Stream(w io.Writer, start int64, end int64) (int64, error) {
@@ -312,35 +471,35 @@ func (e *gozipArchiveEntry) Stream(w io.Writer, start int64, end int64) (int64, 
 	if err := e.checkSizes(); err != nil {
 		return -1, err
 	}
+	if e.holdsNothing() {
+		return 0, nil
+	}
 
-	// For stored entries the raw bytes are the content, so they can be
-	// streamed directly from the archive file on disk, bypassing both the
-	// CRC32 pass of zip's checksum reader and userspace copy loops.
-	if e.CompressedLength() == 0 && e.hasRawFileAccess() {
-		size := int64(e.file.UncompressedSize64)
-		length := size
-		if start != 0 || end != 0 {
-			if start >= size {
-				return 0, nil
-			}
-			length = min(byterange.Length(start, end), size-start)
+	size := e.contentSize()
+	whole := start == 0 && end == 0
+	if !whole {
+		if start >= size {
+			return 0, nil
 		}
+		end = min(end, size-1)
+		if start == 0 && end == size-1 {
+			whole = true
+			start, end = 0, 0
+		}
+	}
+
+	// For ranged reads of stored entries on disk, the raw bytes are the content,
+	// so they can be streamed directly from the archive file on disk, preserving
+	// kernel sendfile fast paths.
+	if !whole && e.file.Method == zip.Store && e.hasRawFileAccess() {
+		length := min(byterange.Length(start, end), size-start)
 		if n, err, handled := e.streamRawFromFile(w, start, length); handled {
 			return n, err
 		}
 	}
 
-	// Ranges are clamped to the entry, so that a copy shorter than the range
-	// means the archive is shorter than the entry it declares.
-	if start != 0 || end != 0 {
-		size := int64(e.file.UncompressedSize64)
-		if start >= size {
-			return 0, nil
-		}
-		end = min(end, size-1)
-	}
-
-	minimizeReads := e.couldMinimizeReads() && start == 0 && end == 0
+	minimizeReads := e.couldMinimizeReads() && whole
+	raw := e.readRaw()
 
 	var f io.Reader
 	var err error
@@ -349,9 +508,9 @@ func (e *gozipArchiveEntry) Stream(w io.Writer, start int64, end int64) (int64, 
 		if err != nil {
 			return -1, err
 		}
-	} else if e.CompressedLength() == 0 && e.file.Flags&zipFlagEncrypted == 0 {
-		// Raw bytes == content for stored entries; OpenRaw skips the CRC32
-		// pass and returns a seekable reader for cheap range starts.
+	} else if raw {
+		// Raw bytes == content for stored entries; OpenRaw returns a seekable
+		// reader on the archive's own handle.
 		f, err = e.file.OpenRaw()
 		if err != nil {
 			return -1, err
@@ -384,8 +543,14 @@ func (e *gozipArchiveEntry) Stream(w io.Writer, start int64, end int64) (int64, 
 		f = frdr
 	}
 
-	if start == 0 && end == 0 {
-		n, err := copyRange(w, f, int64(e.file.UncompressedSize64))
+	bufferSize := smallCopyBufferSize
+	if e.file.Method == zip.Store && e.minimizeReads {
+		bufferSize = streamCopyBufferSize
+	}
+
+	if whole {
+		f = e.verified(f, minimizeReads || raw)
+		n, err := copyRange(w, f, size, bufferSize)
 		switch err {
 		case io.EOF:
 			// Shorter than the entry it declares, e.g. truncated.
@@ -400,11 +565,14 @@ func (e *gozipArchiveEntry) Stream(w io.Writer, start int64, end int64) (int64, 
 			if _, err := skr.Seek(start, io.SeekStart); err != nil {
 				return -1, err
 			}
-		} else if n, err := io.CopyN(io.Discard, f, start); err != nil {
-			return n, err
+		} else if _, err := io.CopyN(io.Discard, f, start); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return -1, err
 		}
 	}
-	n, err := copyRange(w, f, end-start+1)
+	n, err := copyRange(w, f, end-start+1, bufferSize)
 	if err == io.EOF {
 		// Shorter than the entry it declares, e.g. truncated.
 		err = io.ErrUnexpectedEOF
@@ -420,16 +588,21 @@ func (e *gozipArchiveEntry) Stream(w io.Writer, start int64, end int64) (int64, 
 // that streamed media blocks are not needlessly copied into the range cache.
 const streamCopyBufferSize = 2 << 20 // 2 MiB
 
+// smallCopyBufferSize is the buffer size used when copying entry bytes from a
+// local file, memory, or a decompressor, where 2 MiB reads would only cost
+// memory without reducing remote requests.
+const smallCopyBufferSize = 32 << 10 // 32 KiB, io.Copy's
+
 // copyBufferSize bounds the copy buffer to the number of bytes actually being
 // copied, so streaming a small entry doesn't allocate the full buffer.
-func copyBufferSize(length int64) int {
+func copyBufferSize(length int64, maxBuf int) int {
 	if length <= 0 {
 		return 1
 	}
-	if length < streamCopyBufferSize {
+	if length < int64(maxBuf) {
 		return int(length)
 	}
-	return streamCopyBufferSize
+	return maxBuf
 }
 
 // checkEnd returns an error unless r, an entry read up to its declared length,
@@ -456,11 +629,11 @@ func checkEnd(r io.Reader) error {
 // reads the source in its own small chunks — and every read of a remote
 // archive can be its own range request. io.ReadFull guarantees each iteration
 // asks the underlying reader for the whole buffer at once.
-func copyRange(w io.Writer, r io.Reader, length int64) (int64, error) {
+func copyRange(w io.Writer, r io.Reader, length int64, maxBuf int) (int64, error) {
 	if length <= 0 {
 		return 0, nil
 	}
-	buf := make([]byte, copyBufferSize(length))
+	buf := make([]byte, copyBufferSize(length, maxBuf))
 	var written int64
 	for written < length {
 		n := int64(len(buf))
@@ -492,7 +665,7 @@ func copyRange(w io.Writer, r io.Reader, length int64) (int64, error) {
 }
 
 func (e *gozipArchiveEntry) StreamCompressed(w io.Writer) (int64, error) {
-	if e.file.Method != zip.Deflate {
+	if e.file.Method == zip.Store {
 		return -1, errors.New("not a compressed resource")
 	}
 	if err := e.checkSizes(); err != nil {
@@ -513,7 +686,7 @@ func (e *gozipArchiveEntry) StreamCompressed(w io.Writer) (int64, error) {
 
 func (e *gozipArchiveEntry) StreamCompressedGzip(w io.Writer) (int64, error) {
 	if e.file.Method != zip.Deflate {
-		return -1, errors.New("not a compressed resource")
+		return -1, errors.New("not a deflate-compressed resource")
 	}
 	if e.file.UncompressedSize64 > math.MaxUint32 {
 		return -1, errors.New("uncompressed size > 2^32 too large for GZIP")
@@ -571,7 +744,7 @@ func (e *gozipArchiveEntry) StreamCompressedGzip(w io.Writer) (int64, error) {
 }
 
 func (e *gozipArchiveEntry) ReadCompressed() ([]byte, error) {
-	if e.file.Method != zip.Deflate {
+	if e.file.Method == zip.Store {
 		return nil, errors.New("not a compressed resource")
 	}
 	if err := e.checkSizes(); err != nil {
@@ -586,7 +759,7 @@ func (e *gozipArchiveEntry) ReadCompressed() ([]byte, error) {
 
 func (e *gozipArchiveEntry) ReadCompressedGzip() ([]byte, error) {
 	if e.file.Method != zip.Deflate {
-		return nil, errors.New("not a compressed resource")
+		return nil, errors.New("not a deflate-compressed resource")
 	}
 	if e.file.UncompressedSize64 > math.MaxUint32 {
 		return nil, errors.New("uncompressed size > 2^32 too large for GZIP")
@@ -599,13 +772,13 @@ func (e *gozipArchiveEntry) ReadCompressedGzip() ([]byte, error) {
 		return nil, err
 	}
 
-	compressedData := make([]byte, e.file.CompressedSize64+GzipWrapperLength) // Size of file + header + trailer
-
-	// Deflated data
-	_, err = io.ReadAtLeast(f, compressedData[10:], int(e.file.CompressedSize64))
+	raw, err := readWhole(f, e.file.CompressedSize64)
 	if err != nil {
 		return nil, err
 	}
+
+	compressedData := make([]byte, len(raw)+GzipWrapperLength)
+	copy(compressedData[10:], raw)
 
 	// Header
 	compressedData[0] = gzipID1
@@ -615,8 +788,8 @@ func (e *gozipArchiveEntry) ReadCompressedGzip() ([]byte, error) {
 	// No extra, no name, no comment, no mod time, no compress level hint, unknown OS
 
 	// Trailer
-	binary.LittleEndian.PutUint32(compressedData[10+e.file.CompressedSize64:], e.file.CRC32)
-	binary.LittleEndian.PutUint32(compressedData[10+e.file.CompressedSize64+4:], uint32(e.file.UncompressedSize64))
+	binary.LittleEndian.PutUint32(compressedData[10+len(raw):], e.file.CRC32)
+	binary.LittleEndian.PutUint32(compressedData[10+len(raw)+4:], uint32(e.file.UncompressedSize64))
 
 	return compressedData, nil
 }
@@ -636,29 +809,166 @@ type gozipArchive struct {
 	// fileInfo identifies the file opened at path.
 	fileInfo fs.FileInfo
 
+	decodeName  func(string) string
+	decodeNames func([]string) []string
+
 	// nameIndex maps each entry's cleaned path to its *zip.File, giving O(1)
-	// lookups instead of a linear scan. It's built once, lazily, on the first
-	// Entry call that misses the wrapper cache.
+	// lookups instead of a linear scan. Built once, lazily.
 	indexOnce sync.Once
+	paths     []string
 	nameIndex map[string]*zip.File
+	spellings map[string]string
 
 	// cachedEntries holds lazily-created *gozipArchiveEntry wrappers, keyed by
-	// cleaned path. Wrappers are shared so per-entry read state (e.g. the
-	// deflate random-access index) persists across reads of the same entry.
+	// canonical entry path. Wrappers are shared so per-entry read state (e.g.
+	// the deflate random-access index) persists across reads of the same entry.
 	cachedEntries sync.Map
 }
 
-// buildIndex populates nameIndex from the archive's central directory. First
-// occurrence of a cleaned path wins, matching the previous linear-scan lookup.
-func (a *gozipArchive) buildIndex() {
-	nameIndex := make(map[string]*zip.File, len(a.zip.File))
-	for _, f := range a.zip.File {
-		cp := path.Clean(f.Name)
-		if _, ok := nameIndex[cp]; !ok {
-			nameIndex[cp] = f
+func isDirectory(f *zip.File) bool {
+	return strings.HasSuffix(f.Name, "/") || (f.FileInfo().IsDir() && f.UncompressedSize64 == 0)
+}
+
+func pathOf(name string) (p string, cleaned string) {
+	cleaned = path.Clean(name)
+	s := name
+	for {
+		s = strings.TrimLeft(s, "/")
+		if after, ok := strings.CutPrefix(s, "../"); ok {
+			s = after
+			continue
+		}
+		if s == ".." || s == "." {
+			s = ""
+		}
+		break
+	}
+	if s == "" {
+		return "", cleaned
+	}
+	p = path.Clean(s)
+	for p == ".." || strings.HasPrefix(p, "../") {
+		if p == ".." {
+			return "", cleaned
+		}
+		p = strings.TrimPrefix(p, "../")
+	}
+	if p == "." || p == "/" || p == "" {
+		return "", cleaned
+	}
+	return p, cleaned
+}
+
+func entryPath(f *zip.File, name string) (p string, rewritten bool) {
+	if isDirectory(f) {
+		return "", false
+	}
+	if !utf8.ValidString(name) {
+		// Code page 437, the original encoding of ZIP names, decodes any byte.
+		name, _ = charmap.CodePage437.NewDecoder().String(name)
+	}
+	p, cleaned := pathOf(name)
+	if !fs.ValidPath(p) {
+		return "", false
+	}
+	return p, name != f.Name || p != cleaned
+}
+
+func (a *gozipArchive) decodedNames() []string {
+	files := a.zip.File
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.Name
+	}
+	if a.decodeNames != nil {
+		var nonUTF8 []string
+		var idxs []int
+		for i, f := range files {
+			if f.NonUTF8 {
+				nonUTF8 = append(nonUTF8, f.Name)
+				idxs = append(idxs, i)
+			}
+		}
+		if len(nonUTF8) > 0 {
+			decoded := a.decodeNames(nonUTF8)
+			if len(decoded) == len(nonUTF8) {
+				for j, idx := range idxs {
+					names[idx] = decoded[j]
+				}
+			}
+		}
+		return names
+	}
+	if a.decodeName != nil {
+		for i, f := range files {
+			if f.NonUTF8 {
+				names[i] = a.decodeName(f.Name)
+			}
 		}
 	}
+	return names
+}
+
+// buildIndex populates paths, nameIndex, and spellings from the archive's
+// central directory.
+func (a *gozipArchive) buildIndex() {
+	files := a.zip.File
+	decoded := a.decodedNames()
+
+	resolved := make([]string, len(files))
+	rewritten := make([]bool, len(files))
+	var genuine map[string]struct{}
+
+	for i, f := range files {
+		p, rw := entryPath(f, decoded[i])
+		resolved[i], rewritten[i] = p, rw
+		if p != "" && !rw {
+			if genuine == nil {
+				genuine = make(map[string]struct{}, len(files))
+			}
+			genuine[p] = struct{}{}
+		}
+	}
+
+	nameIndex := make(map[string]*zip.File, len(files))
+	paths := make([]string, 0, len(files))
+	var spellings map[string]string
+
+	for i, f := range files {
+		p := resolved[i]
+		if p == "" {
+			continue
+		}
+		if rewritten[i] {
+			if _, ok := genuine[p]; ok {
+				continue
+			}
+		}
+		if _, ok := nameIndex[p]; ok {
+			continue
+		}
+		nameIndex[p] = f
+		paths = append(paths, p)
+		if rewritten[i] {
+			if rawP, _ := pathOf(f.Name); rawP != "" && rawP != p {
+				if spellings == nil {
+					spellings = make(map[string]string)
+				}
+				if _, exists := spellings[rawP]; !exists {
+					spellings[rawP] = p
+				}
+			}
+		}
+	}
+	for k := range spellings {
+		if _, ok := nameIndex[k]; ok {
+			delete(spellings, k)
+		}
+	}
+
+	a.paths = paths
 	a.nameIndex = nameIndex
+	a.spellings = spellings
 }
 
 // wrap returns the shared entry wrapper for f, creating it on first access.
@@ -669,6 +979,7 @@ func (a *gozipArchive) wrap(cleanPath string, f *zip.File) *gozipArchiveEntry {
 	}
 	entry := &gozipArchiveEntry{
 		file:          f,
+		name:          cleanPath,
 		minimizeReads: a.minimizeReads,
 		archiveSize:   a.size,
 		path:          a.path,
@@ -685,19 +996,47 @@ func (a *gozipArchive) Close() {
 
 // Entries implements Archive
 func (a *gozipArchive) Entries() []Entry {
-	entries := make([]Entry, 0, len(a.zip.File))
-	for _, f := range a.zip.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		entries = append(entries, a.wrap(path.Clean(f.Name), f))
+	a.indexOnce.Do(a.buildIndex)
+	entries := make([]Entry, len(a.paths))
+	for i, p := range a.paths {
+		entries[i] = a.wrap(p, a.nameIndex[p])
 	}
 	return entries
 }
 
+// WalkEntries implements [EntriesWalker].
+func (a *gozipArchive) WalkEntries(ctx context.Context, fn func(Entry) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.indexOnce.Do(a.buildIndex)
+	for _, p := range a.paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := fn(a.wrap(p, a.nameIndex[p])); err != nil {
+			if err == fs.SkipAll {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func validLookupPath(p string) bool {
+	if fs.ValidPath(p) {
+		return true
+	}
+	if !utf8.ValidString(p) {
+		return fs.ValidPath(strings.ToValidUTF8(p, string(utf8.RuneError)))
+	}
+	return false
+}
+
 // Entry implements Archive
 func (a *gozipArchive) Entry(p string) (Entry, error) {
-	if !fs.ValidPath(p) {
+	if !validLookupPath(p) {
 		return nil, fs.ErrNotExist
 	}
 	cpath := path.Clean(p)
@@ -708,22 +1047,60 @@ func (a *gozipArchive) Entry(p string) (Entry, error) {
 	}
 
 	a.indexOnce.Do(a.buildIndex)
-	f, ok := a.nameIndex[cpath]
-	if !ok {
-		return nil, fs.ErrNotExist
+	if f, ok := a.nameIndex[cpath]; ok {
+		return a.wrap(cpath, f), nil
 	}
-	return a.wrap(cpath, f), nil
+	if canon, ok := a.spellings[cpath]; ok {
+		return a.wrap(canon, a.nameIndex[canon]), nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func newGoZIPArchive(zr *zip.Reader, closer func() error, config GoZIPArchiveConfig) *gozipArchive {
+	for method, d := range config.Decompressors {
+		zr.RegisterDecompressor(method, d)
+	}
+	var size int64
+	if config.Size > 0 {
+		size = config.Size
+	}
+	return &gozipArchive{
+		zip:           zr,
+		closer:        closer,
+		minimizeReads: config.MinimizeReads,
+		size:          size,
+		path:          config.Path,
+		fileInfo:      config.FileInfo,
+		decodeName:    config.DecodeName,
+		decodeNames:   config.DecodeNames,
+	}
+}
+
+// NewGoZIPArchiveWithConfig returns the archive read by zr, a zip.Reader made
+// by the caller, configured with config. The decompressors of config are
+// registered on zr.
+func NewGoZIPArchiveWithConfig(zr *zip.Reader, closer func() error, config GoZIPArchiveConfig) Archive {
+	return newGoZIPArchive(zr, closer, config)
 }
 
 func NewGoZIPArchive(zip *zip.Reader, closer func() error, minimizeReads bool) Archive {
-	return &gozipArchive{
-		zip:           zip,
-		closer:        closer,
-		minimizeReads: minimizeReads,
-	}
+	return newGoZIPArchive(zip, closer, GoZIPArchiveConfig{
+		MinimizeReads: minimizeReads,
+	})
 }
 
-type gozipArchiveFactory struct{}
+type gozipArchiveFactory struct {
+	options *ZIPOptions
+}
+
+func (e gozipArchiveFactory) config(size int64) GoZIPArchiveConfig {
+	var cfg GoZIPArchiveConfig
+	if e.options != nil {
+		cfg.ZIPOptions = *e.options
+	}
+	cfg.Size = size
+	return cfg
+}
 
 // Open implements ArchiveFactory
 func (e gozipArchiveFactory) Open(filepath string, password string) (Archive, error) {
@@ -748,13 +1125,10 @@ func (e gozipArchiveFactory) Open(filepath string, password string) (Archive, er
 		_ = f.Close()
 		return nil, err
 	}
-	return &gozipArchive{
-		zip:      zr,
-		closer:   f.Close,
-		size:     fi.Size(),
-		path:     filepath,
-		fileInfo: fi,
-	}, nil
+	cfg := e.config(fi.Size())
+	cfg.Path = filepath
+	cfg.FileInfo = fi
+	return newGoZIPArchive(zr, f.Close, cfg), nil
 }
 
 // OpenBytes implements ArchiveFactory
@@ -768,11 +1142,7 @@ func (e gozipArchiveFactory) OpenBytes(data []byte, password string) (Archive, e
 	if err != nil {
 		return nil, err
 	}
-	return &gozipArchive{
-		zip:    r,
-		closer: func() error { return nil },
-		size:   int64(len(data)),
-	}, nil
+	return newGoZIPArchive(r, func() error { return nil }, e.config(int64(len(data)))), nil
 }
 
 type ReaderAtCloser interface {
@@ -791,10 +1161,7 @@ func (e gozipArchiveFactory) OpenReader(reader ReaderAtCloser, size int64, passw
 	if err != nil {
 		return nil, err
 	}
-	return &gozipArchive{
-		zip:           r,
-		closer:        reader.Close,
-		minimizeReads: minimizeReads,
-		size:          size,
-	}, nil
+	cfg := e.config(size)
+	cfg.MinimizeReads = minimizeReads
+	return newGoZIPArchive(r, reader.Close, cfg), nil
 }

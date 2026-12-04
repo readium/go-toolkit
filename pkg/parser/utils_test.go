@@ -4,31 +4,30 @@ import (
 	"testing"
 
 	"github.com/readium/go-toolkit/pkg/manifest"
+	"github.com/readium/go-toolkit/pkg/util/url"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// HCFC = hrefCommonFirstComponent abbreviated
+func TestGuessPublicationTitleFromLinks(t *testing.T) {
+	u1, err := url.URLFromPath("page 1.png")
+	require.NoError(t, err)
+	assert.Equal(t, "", GuessPublicationTitleFromLinks(manifest.LinkList{
+		{Href: manifest.NewHREF(u1)},
+	}))
 
-func TestHCFCEmptyWhenFilesInRoot(t *testing.T) {
-	assert.Equal(t, "", hrefCommonFirstComponent(manifest.LinkList{
-		{Href: manifest.MustNewHREFFromString("im1.jpg", false)},
-		{Href: manifest.MustNewHREFFromString("im2.jpg", false)},
-		{Href: manifest.MustNewHREFFromString("toc.xml", false)},
-	}), "hrefCommonFirstComponent is empty when files are in the root")
-}
+	uPct, err := url.URLFromPath("100%.png")
+	require.NoError(t, err)
+	assert.Equal(t, "", GuessPublicationTitleFromLinks(manifest.LinkList{
+		{Href: manifest.NewHREF(uPct)},
+	}))
 
-func TestHCFCEmptyWhenFilesInDifferentDirs(t *testing.T) {
-	assert.Equal(t, "", hrefCommonFirstComponent(manifest.LinkList{
-		{Href: manifest.MustNewHREFFromString("dir1/im1.jpg", false)},
-		{Href: manifest.MustNewHREFFromString("dir2/im2.jpg", false)},
-		{Href: manifest.MustNewHREFFromString("toc.xml", false)},
-	}), "hrefCommonFirstComponent is empty when files are in different directories")
-}
-
-func TestHCFCCorrectWhenSameDir(t *testing.T) {
-	assert.Equal(t, "root", hrefCommonFirstComponent(manifest.LinkList{
-		{Href: manifest.MustNewHREFFromString("root/im1.jpg", false)},
-		{Href: manifest.MustNewHREFFromString("root/im2.jpg", false)},
-		{Href: manifest.MustNewHREFFromString("root/xml/toc.xml", false)},
-	}), "hrefCommonFirstComponent is empty when files are in different directories")
+	uDir1, err := url.URLFromPath("My Comic/01.png")
+	require.NoError(t, err)
+	uDir2, err := url.URLFromPath("My Comic/02.png")
+	require.NoError(t, err)
+	assert.Equal(t, "My Comic", GuessPublicationTitleFromLinks(manifest.LinkList{
+		{Href: manifest.NewHREF(uDir1)},
+		{Href: manifest.NewHREF(uDir2)},
+	}))
 }

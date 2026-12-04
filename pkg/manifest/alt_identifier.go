@@ -20,21 +20,33 @@ func AltIdentifierFromJSON(rawJson any) (*AltIdentifier, error) {
 	if rawJson == nil {
 		return nil, nil
 	}
+	a, err := altIdentifierFromJSON(rawJson)
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// altIdentifierFromJSON parses an identifier that isn't null, as
+// [AltIdentifierFromJSON] does. It returns the identifier rather than a
+// pointer to a copy of its own, so that a list stores it without allocating it
+// twice.
+func altIdentifierFromJSON(rawJson any) (AltIdentifier, error) {
 	switch rjs := rawJson.(type) {
 	case string:
-		return &AltIdentifier{Value: rjs}, nil
+		return AltIdentifier{Value: rjs}, nil
 	case map[string]any:
 		n := AltIdentifier{
 			Value:  parseOptString(rjs["value"]),
 			Scheme: parseOptString(rjs["scheme"]),
 		}
 		if n.Value == "" {
-			return nil, errors.New("AltIdentifier must have a non-empty 'value' field")
+			return AltIdentifier{}, errors.New("AltIdentifier must have a non-empty 'value' field")
 		}
 
-		return &n, nil
+		return n, nil
 	default:
-		return nil, errors.New("AltIdentifier has invalid JSON object")
+		return AltIdentifier{}, errors.New("AltIdentifier has invalid JSON object")
 	}
 }
 
@@ -43,37 +55,42 @@ func AltIdentifierFromJSONArray(rawJsonArray any) ([]AltIdentifier, error) {
 	var altIdentifiers []AltIdentifier
 	switch rjx := rawJsonArray.(type) {
 	case []any:
-		altIdentifiers = make([]AltIdentifier, 0, len(rjx))
+		altIdentifiers = make([]AltIdentifier, 0, countParsable(rjx, "value"))
 		for i, entry := range rjx {
-			ri, err := AltIdentifierFromJSON(entry)
+			if entry == nil {
+				continue
+			}
+			ri, err := altIdentifierFromJSON(entry)
 			if err != nil {
 				return nil, errors.Wrapf(err, "failed unmarshalling AltIdentifier at position %d", i)
 			}
-			if ri == nil {
-				continue
-			}
-			altIdentifiers = append(altIdentifiers, *ri)
+			altIdentifiers = append(altIdentifiers, ri)
 		}
 	default:
-		i, err := AltIdentifierFromJSON(rjx)
-		if err != nil {
-			return nil, err
-		}
-		if i != nil {
-			altIdentifiers = []AltIdentifier{*i}
+		if rawJsonArray != nil {
+			i, err := altIdentifierFromJSON(rawJsonArray)
+			if err != nil {
+				return nil, err
+			}
+			altIdentifiers = []AltIdentifier{i}
 		}
 	}
 	return altIdentifiers, nil
 }
 
 func (s *AltIdentifier) UnmarshalJSON(data []byte) error {
+	// JSON null leaves the identifier as it is, as encoding/json does for the
+	// types it decodes itself.
+	if string(data) == "null" {
+		return nil
+	}
 	var object any
 	err := json.Unmarshal(data, &object)
 	if err != nil {
 		return err
 	}
 	fs, err := AltIdentifierFromJSON(object)
-	if err != nil {
+	if err != nil || fs == nil {
 		return err
 	}
 	*s = *fs

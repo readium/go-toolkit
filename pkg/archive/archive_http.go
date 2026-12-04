@@ -1,7 +1,6 @@
 package archive
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"io"
@@ -15,8 +14,9 @@ import (
 )
 
 type HTTPArchiveFactory struct {
-	client *http.Client
-	config RemoteArchiveConfig
+	client  *http.Client
+	config  RemoteArchiveConfig
+	options *ZIPOptions
 }
 
 // Open implements ArchiveFactory
@@ -59,18 +59,7 @@ func (e HTTPArchiveFactory) Open(ctx context.Context, location url.URL, password
 
 	// Setup remote ZIP archive reading
 	rdr := newRemoteZIPAdapter(RemoteArchiveReaderFromHTTP(e.client, absLocation, resp.ContentLength), e.config)
-	r, err := zip.NewReader(rdr, resp.ContentLength)
-	if err != nil {
-		return nil, err
-	}
-	rdr.makeReady()
-
-	return &gozipArchive{
-		zip:           r,
-		minimizeReads: true,
-		closer:        rdr.Close,
-		size:          resp.ContentLength,
-	}, nil
+	return openRemoteZIP(ctx, rdr, resp.ContentLength, e.options)
 }
 
 // CanOpen implements SchemeSpecificArchiveFactory
@@ -92,6 +81,16 @@ func NewHTTPArchiveFactory(client *http.Client, config RemoteArchiveConfig) HTTP
 	return HTTPArchiveFactory{
 		client: client,
 		config: config,
+	}
+}
+
+// NewHTTPArchiveFactoryWithOptions returns a factory of remote ZIP archives
+// opened with the given options.
+func NewHTTPArchiveFactoryWithOptions(client *http.Client, config RemoteArchiveConfig, options ZIPOptions) HTTPArchiveFactory {
+	return HTTPArchiveFactory{
+		client:  client,
+		config:  config,
+		options: &options,
 	}
 }
 

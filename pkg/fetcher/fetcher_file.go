@@ -1,104 +1,330 @@
 package fetcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"weak"
 
+	"github.com/readium/go-toolkit/pkg/archive"
 	"github.com/readium/go-toolkit/pkg/internal/byterange"
 	"github.com/readium/go-toolkit/pkg/internal/rootfs"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
 )
 
+// DefaultMaxListedEntries is the number of entries [FileFetcher.Links] walks at
+// most, unless [FileFetcherOptions] say otherwise.
+const DefaultMaxListedEntries = 100_000
+
+const (
+	maxSniffedBytes = 2*mediatype.MaxDocumentSize + mediatype.MaxReadSize
+	readDirBatch    = 256
+)
+
+var errSniffedEnough = errors.New("read as much of the file as its media type needs")
+
+// FileFetcherOptions configure a [FileFetcher] made by [NewFileFetcherWithOptions].
+type FileFetcherOptions struct {
+	ArchiveFactory   archive.ArchiveFactory
+	MaxListedEntries int
+}
+
+type absPath struct {
+	path string
+	err  error
+}
+
 // Provides access to resources on the local file system.
 type FileFetcher struct {
-	paths map[string]string
+	paths   map[string]string
+	options FileFetcherOptions
+
+	absOnce  sync.Once
+	absPaths map[string]absPath
 
 	mu        sync.Mutex // guards resources, which concurrent Gets append to
 	resources []weak.Pointer[FileResource]
 }
 
+type sniffedFile struct {
+	file *os.File
+	ctx  context.Context
+	left int64
+}
+
+func (s *sniffedFile) Stat() (fs.FileInfo, error) {
+	return s.file.Stat()
+}
+
+func (s *sniffedFile) Close() error {
+	return nil
+}
+
+func (s *sniffedFile) Seek(offset int64, whence int) (int64, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.file.Seek(offset, whence)
+}
+
+func (s *sniffedFile) Read(p []byte) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if s.left <= 0 {
+		return 0, errSniffedEnough
+	}
+	if int64(len(p)) > s.left {
+		p = p[:s.left]
+	}
+	n, err := s.file.Read(p)
+	s.left -= int64(n)
+	return n, err
+}
+
+func (s *sniffedFile) ReadAt(p []byte, off int64) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if s.left <= 0 {
+		return 0, errSniffedEnough
+	}
+	truncated := false
+	if int64(len(p)) > s.left {
+		p = p[:s.left]
+		truncated = true
+	}
+	n, err := s.file.ReadAt(p, off)
+	s.left -= int64(n)
+	if err == nil && truncated {
+		err = errSniffedEnough
+	}
+	return n, err
+}
+
+type fileWalk struct {
+	ctx     context.Context
+	factory archive.ArchiveFactory
+	max     int
+	walked  int
+	links   manifest.LinkList
+}
+
+func (w *fileWalk) mediaType(name string, open func() (*os.File, error)) *mediatype.MediaType {
+	ext := filepath.Ext(name)
+	if ext != "" {
+		ext = ext[1:]
+		if mt := mediatype.OfHints(nil, []string{ext}, mediatype.Sniffers); mt != nil {
+			return mt
+		}
+	}
+	f, err := open()
+	if err != nil {
+		if ext == "" {
+			return nil
+		}
+		return mediatype.OfExtension(ext)
+	}
+	defer func() { _ = f.Close() }()
+	return mediatype.OfFileWithArchiveFactory(
+		w.ctx,
+		&sniffedFile{file: f, ctx: w.ctx, left: maxSniffedBytes},
+		w.factory,
+		nil,
+		nil,
+		mediatype.Sniffers,
+	)
+}
+
+func (w *fileWalk) list(baseHref, rootPath, fullPath, rel string, d fs.DirEntry) error {
+	open := func() (*os.File, error) { return os.Open(fullPath) }
+	if rel != "" {
+		switch {
+		case d.Type().IsRegular():
+		case d.Type()&fs.ModeSymlink != 0 && rootfs.IsRegular(rootPath, rel):
+		default:
+			return nil
+		}
+		open = func() (*os.File, error) { return rootfs.Open(rootPath, rel) }
+	}
+	href, err := fileHREF(filepath.ToSlash(filepath.Join(baseHref, rel)))
+	if err != nil {
+		return err
+	}
+	link := manifest.Link{
+		Href:      href,
+		MediaType: w.mediaType(filepath.Base(fullPath), open),
+	}
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	w.links = append(w.links, link)
+	return nil
+}
+
+func (w *fileWalk) walkDir(baseHref, rootPath, dirPath string) error {
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	d, err := os.Open(dirPath)
+	if err != nil {
+		return err
+	}
+	var entries []fs.DirEntry
+	for {
+		if err := w.ctx.Err(); err != nil {
+			_ = d.Close()
+			return err
+		}
+		batch, rerr := d.ReadDir(readDirBatch)
+		w.walked += len(batch)
+		if w.walked > w.max {
+			_ = d.Close()
+			return fmt.Errorf("more than %d entries under %s", w.max, rootPath)
+		}
+		entries = append(entries, batch...)
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = d.Close()
+			return rerr
+		}
+	}
+	_ = d.Close()
+
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
+		return cmp.Compare(a.Name(), b.Name())
+	})
+
+	for _, e := range entries {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
+		childPath := filepath.Join(dirPath, e.Name())
+		if e.IsDir() {
+			if err := w.walkDir(baseHref, rootPath, childPath); err != nil {
+				return err
+			}
+			continue
+		}
+		rel, err := filepath.Rel(rootPath, childPath)
+		if err != nil {
+			return err
+		}
+		if err := w.list(baseHref, rootPath, childPath, rel, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Links implements Fetcher
 func (f *FileFetcher) Links(ctx context.Context) (manifest.LinkList, error) {
-	links := make(manifest.LinkList, 0)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	maxEntries := f.options.MaxListedEntries
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxListedEntries
+	}
+	w := fileWalk{
+		ctx:     ctx,
+		factory: f.options.ArchiveFactory,
+		max:     maxEntries,
+		links:   make(manifest.LinkList, 0),
+	}
 	for href, xpath := range f.paths {
-		axpath, err := filepath.Abs(xpath)
-		if err == nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if axpath, err := filepath.Abs(xpath); err == nil {
 			xpath = axpath
 		}
-
-		err = filepath.WalkDir(xpath, func(apath string, d fs.DirEntry, err error) error {
-			if d == nil { // xpath is a file
-				fi, err := os.Stat(xpath)
-				if err != nil {
-					return err
-				}
-				d = fs.FileInfoToDirEntry(fi)
-			}
-
-			if d.IsDir() || err != nil {
-				return err
-			}
-
-			rel := strings.TrimPrefix(strings.TrimPrefix(apath, xpath), string(filepath.Separator))
-			open := func() (*os.File, error) { return os.Open(apath) }
-			if rel != "" {
-				// Only regular files of the directory are listed. Symbolic
-				// links could lead to any file of the system, and named
-				// pipes would block reads.
-				switch {
-				case d.Type().IsRegular():
-				case d.Type()&fs.ModeSymlink != 0 && rootfs.IsRegular(xpath, rel):
-				default:
-					return nil
-				}
-				open = func() (*os.File, error) { return rootfs.Open(xpath, rel) }
-			}
-			href, err := fileHREF(filepath.ToSlash(filepath.Join(href, rel)))
-			if err != nil {
-				return err
-			}
-			link := manifest.Link{
-				Href: href,
-			}
-
-			f, err := open()
-			if err == nil {
-				defer f.Close()
-				mt := mediatype.OfFileOnly(ctx, f)
-				if mt != nil {
-					link.MediaType = mt
-				}
+		fi, err := os.Lstat(xpath)
+		if err != nil {
+			if sfi, serr := os.Stat(xpath); serr != nil {
+				return nil, serr
 			} else {
-				ext := filepath.Ext(apath)
-				if ext != "" {
-					mt := mediatype.OfExtension(ext[1:])
-					if mt != nil {
-						link.MediaType = mt
-					}
-				}
+				fi = sfi
 			}
-			links = append(links, link)
-			return nil
-		})
+		}
+		if fi.IsDir() {
+			if err := w.walkDir(href, xpath, xpath); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		// Single file or root symlink to a file
+		sfi, err := os.Stat(xpath)
 		if err != nil {
 			return nil, err
 		}
+		w.walked++
+		if w.walked > w.max {
+			return nil, fmt.Errorf("more than %d entries under %s", w.max, xpath)
+		}
+		if err := w.list(href, xpath, xpath, "", fs.FileInfoToDirEntry(sfi)); err != nil {
+			return nil, err
+		}
 	}
-	return links, nil
+	return w.links, nil
 }
 
 // Exhaustive implements [Exhaustive]: the links are the files of the
 // directories, walked recursively.
 func (f *FileFetcher) Exhaustive() bool { return true }
+
+func (f *FileFetcher) abs(itemHref, itemFile string) absPath {
+	f.absOnce.Do(func() {
+		var m map[string]absPath
+		for k, v := range f.paths {
+			if filepath.IsAbs(v) {
+				if m == nil {
+					m = make(map[string]absPath, len(f.paths))
+				}
+				p, err := filepath.Abs(filepath.ToSlash(v))
+				m[k] = absPath{path: p, err: err}
+			}
+		}
+		f.absPaths = m
+	})
+	if cached, ok := f.absPaths[itemHref]; ok {
+		return cached
+	}
+	p, err := filepath.Abs(filepath.ToSlash(itemFile))
+	return absPath{path: p, err: err}
+}
+
+func (f *FileFetcher) track(r *FileResource) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.resources) == cap(f.resources) {
+		f.resources = slices.DeleteFunc(f.resources, func(p weak.Pointer[FileResource]) bool {
+			return p.Value() == nil
+		})
+		if len(f.resources) > cap(f.resources)/2 {
+			f.resources = slices.Grow(f.resources, len(f.resources))
+		}
+	}
+	f.resources = append(f.resources, weak.Make(r))
+}
 
 // Get implements Fetcher
 func (f *FileFetcher) Get(ctx context.Context, link manifest.Link) Resource {
@@ -109,40 +335,37 @@ func (f *FileFetcher) Get(ctx context.Context, link manifest.Link) Resource {
 	}
 	for itemHref, itemFile := range f.paths {
 		if after, ok := strings.CutPrefix(linkHref, itemHref); ok {
+			root := f.abs(itemHref, itemFile)
+			if root.err != nil {
+				continue
+			}
+			iapath := root.path
 			resourceFile := filepath.Join(itemFile, after)
 			// Make sure that the requested resource is [path] or one of its descendant.
-			rapath, err := filepath.Abs(filepath.ToSlash(resourceFile))
+			rapath, err := filepath.Abs(filepath.Join(iapath, after))
 			if err != nil {
-				continue // TODO somehow get this error out?
-			}
-			iapath, err := filepath.Abs(filepath.ToSlash(itemFile))
-			if err != nil {
-				continue // TODO somehow get this error out?
+				continue
 			}
 			// The path must be [itemFile] itself, or sit below it beyond a separator:
 			// a plain prefix check would let "dir-other" pass as a descendant of "dir".
 			sep := string(filepath.Separator)
+			prefix := strings.TrimSuffix(iapath, sep) + sep
 			var resource *FileResource
 			if rapath == iapath {
 				resource = NewFileResource(link, resourceFile)
-			} else if strings.HasPrefix(rapath, strings.TrimSuffix(iapath, sep)+sep) {
-				name, err := filepath.Rel(iapath, rapath)
-				if err != nil {
-					continue
-				}
+			} else if strings.HasPrefix(rapath, prefix) {
+				name := rapath[len(prefix):]
 				// Opened within the directory, so that symbolic links can't
 				// lead outside of it.
 				resource = &FileResource{link: link, path: resourceFile, root: iapath, name: name}
 			} else {
 				continue
 			}
-			f.mu.Lock()
-			f.resources = append(f.resources, weak.Make(resource))
-			f.mu.Unlock()
+			f.track(resource)
 			return resource
 		}
 	}
-	return NewFailureResource(link, NotFound(errors.New("couldn't find "+linkHref+" in FileFetcher paths")))
+	return NewFailureResource(link, NotFound(&notFoundError{linkHref, "FileFetcher"}))
 }
 
 // Close implements Fetcher
@@ -162,6 +385,15 @@ func (f *FileFetcher) Close() {
 func NewFileFetcher(href string, fpath string) *FileFetcher {
 	return &FileFetcher{
 		paths: map[string]string{href: fpath},
+	}
+}
+
+// NewFileFetcherWithOptions returns a fetcher like [NewFileFetcher], configured
+// with options.
+func NewFileFetcherWithOptions(href string, fpath string, options FileFetcherOptions) *FileFetcher {
+	return &FileFetcher{
+		paths:   map[string]string{href: fpath},
+		options: options,
 	}
 }
 
@@ -361,6 +593,13 @@ func (r *FileResource) Stream(ctx context.Context, w io.Writer, start int64, end
 			return -1, Other(err)
 		}
 		return n, nil
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return -1, Other(err)
+	}
+	if start >= fi.Size() {
+		return 0, nil
 	}
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return -1, Other(err)
