@@ -20,13 +20,24 @@ type LimitedBuffer struct {
 }
 
 func (b *LimitedBuffer) Write(p []byte) (int, error) {
-	if b.Exceeded || b.Limit < int64(len(b.data)) || int64(len(p)) > b.Limit-int64(len(b.data)) {
+	if b.Exceeded || b.Limit < 0 {
 		b.Exceeded = true
 		return 0, ErrResourceTooLarge
 	}
-	need := len(b.data) + len(p)
-	if need > cap(b.data) {
-		newCap := min(max(int64(need), 2*int64(cap(b.data)), 512), b.Limit, int64(math.MaxInt))
+	limit := min(uint64(b.Limit), uint64(math.MaxInt))
+	if uint64(len(b.data)) > limit || uint64(len(p)) > limit-uint64(len(b.data)) {
+		b.Exceeded = true
+		return 0, ErrResourceTooLarge
+	}
+	need := uint64(len(b.data)) + uint64(len(p))
+	if need > uint64(cap(b.data)) {
+		doubled := uint64(cap(b.data))
+		if doubled <= limit/2 {
+			doubled *= 2
+		} else {
+			doubled = limit
+		}
+		newCap := min(max(need, doubled, 512), limit)
 		grown := make([]byte, len(b.data), int(newCap))
 		copy(grown, b.data)
 		b.data = grown
