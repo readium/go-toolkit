@@ -19,28 +19,36 @@ func EncryptionFromJSON(rawJson map[string]any) (*Encryption, error) {
 		return nil, nil
 	}
 
-	algorithm, ok := rawJson["algorithm"].(string)
-	if !ok || algorithm == "" {
+	e := encryptionFromJSON(rawJson)
+	if e.Algorithm == "" {
 		return nil, errors.New("[algorithm] is required") // TODO warning
 	}
-
-	e := new(Encryption)
-	e.Algorithm = algorithm
-	e.Compression = parseOptString(rawJson["compression"])
-	e.OriginalLength = parseOptInt64(rawJson["originalLength"])
-	if e.OriginalLength == 0 {
-		e.OriginalLength = parseOptInt64(rawJson["original-length"])
-	}
-	e.Profile = parseOptString(rawJson["profile"])
-	e.Scheme = parseOptString(rawJson["scheme"])
-
 	return e, nil
+}
+
+// encryptionFromJSON parses an encryption object as [EncryptionFromJSON] does,
+// but leaves the algorithm empty when it is missing.
+func encryptionFromJSON(rawJson map[string]any) *Encryption {
+	if rawJson == nil {
+		return nil
+	}
+	e := &Encryption{
+		Algorithm:      parseOptString(rawJson["algorithm"]),
+		Compression:    parseOptString(rawJson["compression"]),
+		OriginalLength: parseOptLength(rawJson["originalLength"]),
+		Profile:        parseOptString(rawJson["profile"]),
+		Scheme:         parseOptString(rawJson["scheme"]),
+	}
+	if e.OriginalLength == 0 {
+		e.OriginalLength = parseOptLength(rawJson["original-length"])
+	}
+	return e
 }
 
 func (e *Encryption) UnmarshalJSON(data []byte) error {
 	var d any
 	err := json.Unmarshal(data, &d)
-	if err != nil {
+	if err != nil || d == nil {
 		return err
 	}
 
@@ -50,7 +58,7 @@ func (e *Encryption) UnmarshalJSON(data []byte) error {
 	}
 
 	fe, err := EncryptionFromJSON(mp)
-	if err != nil {
+	if err != nil || fe == nil {
 		return err
 	}
 	*e = *fe

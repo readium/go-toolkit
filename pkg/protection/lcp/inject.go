@@ -253,10 +253,8 @@ func rwpDeclarations(raw []byte) (map[string]manifest.Encryption, []outsideDecla
 			return
 		}
 		props, _ := link["properties"].(map[string]any)
-		raw, _ := props["encrypted"].(map[string]any)
-		enc, jerr := manifest.EncryptionFromJSON(raw)
-		if jerr != nil || enc == nil {
-			// As the manifest parser, which ignores invalid declarations.
+		enc := manifest.Properties(props).Encryption()
+		if enc == nil {
 			return
 		}
 		// Hrefs are parsed as the manifest parser does: a declaration whose
@@ -286,7 +284,7 @@ func rwpDeclarations(raw []byte) (map[string]manifest.Encryption, []outsideDecla
 // [checkLCPAlgorithm]).
 func lcpEncrypted(declared map[string]manifest.Encryption) (map[string]manifest.Encryption, error) {
 	for _, key := range slices.Sorted(maps.Keys(declared)) {
-		if enc := declared[key]; enc.Scheme == Scheme {
+		if enc := declared[key]; checkedAsLCP(enc) {
 			if err := checkLCPAlgorithm(displayKey(key), enc); err != nil {
 				return nil, err
 			}
@@ -298,22 +296,49 @@ func lcpEncrypted(declared map[string]manifest.Encryption) (map[string]manifest.
 	return declared, nil
 }
 
-// requiresLCPLicense includes unknown LCP algorithms, which must fail closed.
-func requiresLCPLicense(enc *manifest.Encryption) bool {
-	return enc != nil && enc.Scheme == Scheme && !protection.IsFontObfuscation(enc.Algorithm)
+// checkedAsLCP reports whether a declaration is to be checked as one of the
+// LCP scheme (see [checkLCPAlgorithm]): it names the scheme, or it names none
+// and the algorithm LCP encrypts with, which only the content key of a
+// license may decrypt here. Taken for a declaration of another scheme, the
+// resource would be served still encrypted, or left encrypted while its
+// license is dropped.
+func checkedAsLCP(enc manifest.Encryption) bool {
+	return enc.Scheme == Scheme || (enc.Scheme == "" && enc.Algorithm == AlgorithmAES256CBC)
 }
 
-// checkLCPAlgorithm returns an error when a resource declared with the LCP
-// scheme isn't encrypted with an algorithm this package supports. Taken for
-// a resource of another scheme instead, it would be left encrypted, e.g. by
-// a decryption dropping the license it needs. Font obfuscation isn't
+// requiresLCPLicense includes unknown LCP algorithms and schemeless AES-256-CBC
+// declarations, which must fail closed.
+func requiresLCPLicense(enc *manifest.Encryption) bool {
+	return enc != nil && checkedAsLCP(*enc) && !protection.IsFontObfuscation(enc.Algorithm)
+}
+
+// checkLCPAlgorithm returns an error when a resource checked as LCP (see
+// [checkedAsLCP]) isn't encrypted with an algorithm this package supports.
+// Taken for a resource of another scheme instead, it would be left encrypted,
+// e.g. by a decryption dropping the license it needs. Font obfuscation isn't
 // encryption with the content key: older producers declared obfuscated fonts
 // of LCP publications with the LCP scheme.
 func checkLCPAlgorithm(href string, enc manifest.Encryption) error {
+	if enc.Algorithm == "" {
+		return errors.Errorf("lcp: %s is declared LCP-encrypted with no algorithm", href)
+	}
+	if enc.Scheme == "" {
+		return errors.Errorf("lcp: %s is declared encrypted with %s, but with no scheme", href, enc.Algorithm)
+	}
 	if !IsLCPEncrypted(&enc) && !protection.IsFontObfuscation(enc.Algorithm) {
 		return errors.Errorf("lcp: %s is declared LCP-encrypted with %s, which isn't supported", href, enc.Algorithm)
 	}
 	return nil
+}
+
+// errAlreadyEncrypted returns [ErrAlreadyProtected] for a resource declared
+// encrypted, with an algorithm or without one (see
+// [manifest.Properties.Encryption]).
+func errAlreadyEncrypted(href string, enc manifest.Encryption) error {
+	if enc.Algorithm == "" {
+		return errors.Wrapf(ErrAlreadyProtected, "%s is declared encrypted with no algorithm", href)
+	}
+	return errors.Wrapf(ErrAlreadyProtected, "%s is encrypted with %s", href, enc.Algorithm)
 }
 
 // declare adds the declaration of the encryption of a resource to declared,

@@ -147,7 +147,7 @@ func A11yFromJSON(rawJSON map[string]any) (*A11y, error) {
 func (e *A11y) UnmarshalJSON(data []byte) error {
 	var d any
 	err := json.Unmarshal(data, &d)
-	if err != nil {
+	if err != nil || d == nil {
 		return err
 	}
 
@@ -157,7 +157,7 @@ func (e *A11y) UnmarshalJSON(data []byte) error {
 	}
 
 	fe, err := A11yFromJSON(mp)
-	if err != nil {
+	if err != nil || fe == nil {
 		return err
 	}
 	*e = *fe

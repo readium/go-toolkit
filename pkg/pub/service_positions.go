@@ -3,11 +3,14 @@ package pub
 import (
 	"context"
 	"encoding/json"
+	"path"
+	"strings"
 
 	"github.com/readium/go-toolkit/pkg/fetcher"
 	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
+	"github.com/readium/go-toolkit/pkg/util/url"
 )
 
 var PositionsLink = manifest.Link{
@@ -31,8 +34,20 @@ type PerResourcePositionsService struct {
 	public            bool
 }
 
+// mayBeEquivalent tells, without allocating, whether u may be equivalent to
+// the URL of a service's link. [Publication.Get] asks the services before the
+// fetcher for every resource read, and [url.URL.Equivalent] normalizes both
+// URLs, which allocates. Normalizing only removes path segments, so the path
+// of a URL equivalent to the link's holds the last segment of the link's. A
+// link without an href, such as a zero [manifest.Link], has a nil URL, which
+// is no service's.
+func mayBeEquivalent(u url.URL, link url.URL) bool {
+	return u != nil && strings.Contains(u.Path(), path.Base(link.Path()))
+}
+
 func GetForPositionsService(ctx context.Context, service PositionsService, link manifest.Link) (fetcher.Resource, bool) {
-	if !link.URL(nil, nil).Equivalent(PositionsLink.URL(nil, nil)) {
+	u, serviceURL := link.URL(nil, nil), PositionsLink.URL(nil, nil)
+	if !mayBeEquivalent(u, serviceURL) || !u.Equivalent(serviceURL) {
 		return nil, false
 	}
 
@@ -56,7 +71,8 @@ func (s PerResourcePositionsService) Links() manifest.LinkList {
 }
 
 func (s PerResourcePositionsService) Get(ctx context.Context, link manifest.Link) (fetcher.Resource, bool) {
-	if !s.public {
+	// Checked before s is made an interface, which copies it to the heap.
+	if !s.public || !mayBeEquivalent(link.URL(nil, nil), PositionsLink.URL(nil, nil)) {
 		return nil, false
 	}
 	return GetForPositionsService(ctx, s, link)

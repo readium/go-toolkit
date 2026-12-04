@@ -9,103 +9,97 @@
 package uritemplates
 
 import (
-	"bytes"
 	"errors"
-	"regexp"
 	"strconv"
 	"strings"
 )
 
-var (
-	unreserved = regexp.MustCompile("[^A-Za-z0-9\\-._~]")
-	reserved   = regexp.MustCompile("[^A-Za-z0-9\\-._~:/?#[\\]@!$&'()*+,;=]")
-	validname  = regexp.MustCompile("^([A-Za-z0-9_\\.]|%[0-9A-Fa-f][0-9A-Fa-f])+$")
-	hex        = []byte("0123456789ABCDEF")
-)
+const upperhex = "0123456789ABCDEF"
 
-func pctEncode(src []byte) []byte {
-	dst := make([]byte, len(src)*3)
-	for i, b := range src {
-		buf := dst[i*3 : i*3+3]
-		buf[0] = 0x25
-		buf[1] = hex[b/16]
-		buf[2] = hex[b%16]
+func ishex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func isUnreserved(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+func isReserved(c byte) bool {
+	switch c {
+	case ':', '/', '?', '#', '[', ']', '@', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=':
+		return true
 	}
-	return dst
+	return false
 }
 
-// pairWriter is a convenience struct which allows escaped and unescaped
-// versions of the template to be written in parallel.
+func validName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.':
+		case c == '%' && i+2 < len(name) && ishex(name[i+1]) && ishex(name[i+2]):
+			i += 2
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pairWriter writes escaped and unescaped template expansions, allocating a
+// second builder only if an escaped value diverges from its raw form.
 type pairWriter struct {
-	escaped, unescaped bytes.Buffer
+	escaped   strings.Builder
+	unescaped strings.Builder
+	split     bool
 }
 
-// Write writes the provided string directly without any escaping.
 func (w *pairWriter) Write(s string) {
 	w.escaped.WriteString(s)
-	w.unescaped.WriteString(s)
-}
-
-// Escape writes the provided string, escaping the string for the
-// escaped output.
-func (w *pairWriter) Escape(s string, allowReserved bool) {
-	w.unescaped.WriteString(s)
-	if allowReserved {
-		w.escaped.Write(reserved.ReplaceAllFunc([]byte(s), pctEncode))
-	} else {
-		w.escaped.Write(unreserved.ReplaceAllFunc([]byte(s), pctEncode))
+	if w.split {
+		w.unescaped.WriteString(s)
 	}
 }
 
-// Escaped returns the escaped string.
+func (w *pairWriter) Escape(s string, allowReserved bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		keep := isUnreserved(c) || (allowReserved && isReserved(c))
+		if keep {
+			w.escaped.WriteByte(c)
+			if w.split {
+				w.unescaped.WriteByte(c)
+			}
+			continue
+		}
+		if !w.split {
+			w.split = true
+			w.unescaped.Grow(w.escaped.Len() + len(s) - i)
+			w.unescaped.WriteString(w.escaped.String())
+		}
+		w.unescaped.WriteByte(c)
+		w.escaped.WriteByte('%')
+		w.escaped.WriteByte(upperhex[c>>4])
+		w.escaped.WriteByte(upperhex[c&0x0f])
+	}
+}
+
 func (w *pairWriter) Escaped() string {
 	return w.escaped.String()
 }
 
-// Unescaped returns the unescaped string.
 func (w *pairWriter) Unescaped() string {
+	if !w.split {
+		return w.escaped.String()
+	}
 	return w.unescaped.String()
 }
 
-// A uriTemplate is a parsed representation of a URI template.
-type uriTemplate struct {
-	raw   string
-	parts []templatePart
-}
-
-// parse parses a URI template string into a uriTemplate object.
-func parse(rawTemplate string) (*uriTemplate, error) {
-	split := strings.Split(rawTemplate, "{")
-	parts := make([]templatePart, len(split)*2-1)
-	for i, s := range split {
-		if i == 0 {
-			if strings.Contains(s, "}") {
-				return nil, errors.New("unexpected }")
-			}
-			parts[i].raw = s
-			continue
-		}
-		subsplit := strings.Split(s, "}")
-		if len(subsplit) != 2 {
-			return nil, errors.New("malformed template")
-		}
-		expression := subsplit[0]
-		var err error
-		parts[i*2-1], err = parseExpression(expression)
-		if err != nil {
-			return nil, err
-		}
-		parts[i*2].raw = subsplit[1]
-	}
-	return &uriTemplate{
-		raw:   rawTemplate,
-		parts: parts,
-	}, nil
-}
-
 type templatePart struct {
-	raw           string
-	terms         []templateTerm
 	first         string
 	sep           string
 	named         bool
@@ -119,75 +113,128 @@ type templateTerm struct {
 	truncate int
 }
 
-func parseExpression(expression string) (result templatePart, err error) {
+func literalLength(rawTemplate string) int {
+	n := 0
+	rest := rawTemplate
+	for {
+		lit, after, ok := strings.Cut(rest, "{")
+		n += len(lit)
+		if !ok {
+			return n
+		}
+		_, afterClose, closed := strings.Cut(after, "}")
+		if !closed {
+			return n
+		}
+		rest = afterClose
+	}
+}
+
+func walk(rawTemplate string, literal func(string), term func(op templatePart, t templateTerm, i int) bool) error {
+	firstLit, rest, hasExpr := strings.Cut(rawTemplate, "{")
+	if strings.Contains(firstLit, "}") {
+		return errors.New("unexpected }")
+	}
+	if firstLit != "" {
+		literal(firstLit)
+	}
+	for hasExpr {
+		expression, afterClose, closed := strings.Cut(rest, "}")
+		if !closed {
+			return errors.New("malformed template")
+		}
+		nextLit, nextRest, more := strings.Cut(afterClose, "{")
+		if strings.Contains(nextLit, "}") {
+			return errors.New("malformed template")
+		}
+		if expression == "" {
+			return errors.New("empty expression")
+		}
+		op, list := parseOperator(expression)
+		idx := 0
+		for {
+			rawTerm, rem, hasComma := strings.Cut(list, ",")
+			parsed, err := parseTerm(rawTerm)
+			if err != nil {
+				return err
+			}
+			if !term(op, parsed, idx) {
+				return nil
+			}
+			idx++
+			if !hasComma {
+				break
+			}
+			list = rem
+		}
+		if nextLit != "" {
+			literal(nextLit)
+		}
+		rest, hasExpr = nextRest, more
+	}
+	return nil
+}
+
+func parseOperator(expression string) (result templatePart, list string) {
 	switch expression[0] {
 	case '+':
 		result.sep = ","
 		result.allowReserved = true
-		expression = expression[1:]
+		return result, expression[1:]
 	case '.':
 		result.first = "."
 		result.sep = "."
-		expression = expression[1:]
+		return result, expression[1:]
 	case '/':
 		result.first = "/"
 		result.sep = "/"
-		expression = expression[1:]
+		return result, expression[1:]
 	case ';':
 		result.first = ";"
 		result.sep = ";"
 		result.named = true
-		expression = expression[1:]
+		return result, expression[1:]
 	case '?':
 		result.first = "?"
 		result.sep = "&"
 		result.named = true
 		result.ifemp = "="
-		expression = expression[1:]
+		return result, expression[1:]
 	case '&':
 		result.first = "&"
 		result.sep = "&"
 		result.named = true
 		result.ifemp = "="
-		expression = expression[1:]
+		return result, expression[1:]
 	case '#':
 		result.first = "#"
 		result.sep = ","
 		result.allowReserved = true
-		expression = expression[1:]
+		return result, expression[1:]
 	default:
 		result.sep = ","
+		return result, expression
 	}
-	rawterms := strings.Split(expression, ",")
-	result.terms = make([]templateTerm, len(rawterms))
-	for i, raw := range rawterms {
-		result.terms[i], err = parseTerm(raw)
-		if err != nil {
-			break
-		}
-	}
-	return result, err
 }
 
 func parseTerm(term string) (result templateTerm, err error) {
-	// TODO(djd): Remove "*" suffix parsing once we check that no APIs have
-	// mistakenly used that attribute.
 	if strings.HasSuffix(term, "*") {
 		result.explode = true
 		term = term[:len(term)-1]
 	}
-	split := strings.Split(term, ":")
-	if len(split) == 1 {
+	name, prefix, hasColon := strings.Cut(term, ":")
+	if !hasColon {
 		result.name = term
-	} else if len(split) == 2 {
-		result.name = split[0]
+	} else if !strings.Contains(prefix, ":") {
+		result.name = name
 		var parsed int64
-		parsed, err = strconv.ParseInt(split[1], 10, 0)
+		parsed, err = strconv.ParseInt(prefix, 10, 0)
 		result.truncate = int(parsed)
 	} else {
+		result.name = name
 		err = errors.New("multiple colons in same term")
 	}
-	if !validname.MatchString(result.name) {
+	if !validName(result.name) {
 		err = errors.New("not a valid name: " + result.name)
 	}
 	if result.explode && result.truncate > 0 {
@@ -196,39 +243,7 @@ func parseTerm(term string) (result templateTerm, err error) {
 	return result, err
 }
 
-// Expand expands a URI template with a set of values to produce the
-// resultant URI. Two forms of the result are returned: one with all the
-// elements escaped, and one with the elements unescaped.
-func (t *uriTemplate) Expand(values map[string]string) (escaped, unescaped string) {
-	var w pairWriter
-	for _, p := range t.parts {
-		p.expand(&w, values)
-	}
-	return w.Escaped(), w.Unescaped()
-}
-
-func (tp *templatePart) expand(w *pairWriter, values map[string]string) {
-	if len(tp.raw) > 0 {
-		w.Write(tp.raw)
-		return
-	}
-	var first = true
-	for _, term := range tp.terms {
-		value, exists := values[term.name]
-		if !exists {
-			continue
-		}
-		if first {
-			w.Write(tp.first)
-			first = false
-		} else {
-			w.Write(tp.sep)
-		}
-		tp.expandString(w, term, value)
-	}
-}
-
-func (tp *templatePart) expandName(w *pairWriter, name string, empty bool) {
+func (tp templatePart) expandName(w *pairWriter, name string, empty bool) {
 	if tp.named {
 		w.Write(name)
 		if empty {
@@ -239,7 +254,7 @@ func (tp *templatePart) expandName(w *pairWriter, name string, empty bool) {
 	}
 }
 
-func (tp *templatePart) expandString(w *pairWriter, t templateTerm, s string) {
+func (tp templatePart) expandString(w *pairWriter, t templateTerm, s string) {
 	if len(s) > t.truncate && t.truncate > 0 {
 		s = s[:t.truncate]
 	}

@@ -154,7 +154,7 @@ func (f *GCSFetcher) Get(ctx context.Context, link manifest.Link) Resource {
 		}
 	}
 
-	return NewFailureResource(link, NotFound(errors.New("couldn't find "+linkHref+" in GCSFetcher paths")))
+	return NewFailureResource(link, NotFound(&notFoundError{linkHref, "GCSFetcher"}))
 }
 
 func (f *GCSFetcher) Close() {

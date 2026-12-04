@@ -83,7 +83,7 @@ func EncryptRWP(ctx context.Context, a asset.PublicationAsset, key ContentKey, w
 	fonts := make(map[string]bool)
 	for _, key := range slices.Sorted(maps.Keys(declared)) {
 		if enc := declared[key]; !protection.IsFontObfuscation(enc.Algorithm) {
-			return errors.Wrapf(ErrAlreadyProtected, "%s is encrypted with %s", key, enc.Algorithm)
+			return errAlreadyEncrypted(key, enc)
 		}
 		fonts[key] = true
 	}
@@ -91,7 +91,7 @@ func EncryptRWP(ctx context.Context, a asset.PublicationAsset, key ContentKey, w
 	// output would then hold resources it doesn't protect.
 	for _, d := range outside {
 		if !protection.IsFontObfuscation(d.enc.Algorithm) {
-			return errors.Wrapf(ErrAlreadyProtected, "%s is encrypted with %s", d.href, d.enc.Algorithm)
+			return errAlreadyEncrypted(d.href, d.enc)
 		}
 	}
 	if err := checkFonts(c.manifest, fonts); err != nil {

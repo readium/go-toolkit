@@ -51,7 +51,7 @@ func LocationsFromJSON(rawJson map[string]any) (l Locations, err error) {
 	// Position
 	rawPositions, ok := rawJson["position"]
 	if ok {
-		position := float64ToUint(parseOptFloat64(rawPositions))
+		position := parseOptUint(rawPositions)
 		if position > 0 {
 			l.Position = &position
 		}
@@ -82,9 +82,11 @@ func LocationsFromJSON(rawJson map[string]any) (l Locations, err error) {
 }
 
 func (l *Locations) UnmarshalJSON(b []byte) error {
+	// JSON null leaves the locations as they are, as encoding/json does for
+	// the types it decodes itself.
 	var object map[string]any
 	err := json.Unmarshal(b, &object)
-	if err != nil {
+	if err != nil || object == nil {
 		return err
 	}
 	fl, err := LocationsFromJSON(object)
@@ -236,9 +238,11 @@ func LocatorFromJSON(rawJson map[string]any) (Locator, error) {
 }
 
 func (l *Locator) UnmarshalJSON(b []byte) error {
+	// JSON null leaves the locator as it is, as encoding/json does for the
+	// types it decodes itself.
 	var object map[string]any
 	err := json.Unmarshal(b, &object)
-	if err != nil {
+	if err != nil || object == nil {
 		return err
 	}
 	fl, err := LocatorFromJSON(object)

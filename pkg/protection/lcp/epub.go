@@ -57,7 +57,7 @@ func EncryptEPUB(ctx context.Context, a asset.PublicationAsset, key ContentKey, 
 		// could only be rewritten partially.
 		for href, enc := range encryption {
 			if !protection.IsFontObfuscation(enc.Algorithm) {
-				return errors.Wrapf(ErrAlreadyProtected, "%s is encrypted with %s", href, enc.Algorithm)
+				return errAlreadyEncrypted(href, enc)
 			}
 		}
 		return nil
@@ -189,7 +189,7 @@ func DecryptEPUB(ctx context.Context, a asset.PublicationAsset, key ContentKey, 
 	// with the license, would deliver their ciphertext as if it were in the clear.
 	declared := make(map[string]manifest.Encryption)
 	for _, entry := range c.existingEntries() {
-		if entry.Encryption.Scheme != Scheme {
+		if !checkedAsLCP(entry.Encryption) {
 			continue
 		}
 		key, local := uriKey(entry.Href)

@@ -24,38 +24,41 @@ func MediaOverlayFactory() pub.ServiceFactory {
 		smilMap := make(map[string]manifest.Link)
 
 		// Find and replace SMIL alternates with media overlay links
-		process := func(link *manifest.Link) (hasOverlay bool) {
-			href := link.Href.String()
+		process := func(link *manifest.Link) (href string, hasOverlay bool) {
+			var moLink manifest.Link
 			for j := range link.Alternates {
 				alt := link.Alternates[j]
 				if alt.MediaType == nil || !alt.MediaType.Equal(&mediatype.SMIL) {
 					continue
 				}
-				// SMIL alternate for the item found
-
-				// Create a media overlay link for the SMIL alt
-				moLink := pub.MediaOverlayLink
-				moLink.Href = manifest.NewHREF(moLink.URL(nil,
-					map[string]string{
-						"ref": href,
-					},
-				))
+				if !hasOverlay {
+					// Create the media overlay link of the item, once: it is the same
+					// for each of its SMIL alternates, and expanding the item's href
+					// for each would copy it as many times as a manifest lists them.
+					href = link.Href.String()
+					moLink = pub.MediaOverlayLink
+					moLink.Href = manifest.NewHREF(moLink.URL(nil,
+						map[string]string{
+							"ref": href,
+						},
+					))
+					hasOverlay = true
+				}
 
 				// Store the original SMIL alt in an internal map
 				smilMap[href] = alt
-				hasOverlay = true
 
 				// Swap the original SMIL alt with the new media overlay link
 				link.Alternates[j] = moLink
 			}
-			return hasOverlay
+			return href, hasOverlay
 		}
 
 		// Only reading order items are chained through next/prev links
 		var guideIndexes []string
 		for i := range context.Manifest.ReadingOrder {
-			if process(&context.Manifest.ReadingOrder[i]) {
-				guideIndexes = append(guideIndexes, context.Manifest.ReadingOrder[i].Href.String())
+			if href, ok := process(&context.Manifest.ReadingOrder[i]); ok {
+				guideIndexes = append(guideIndexes, href)
 			}
 		}
 		for i := range context.Manifest.Resources {

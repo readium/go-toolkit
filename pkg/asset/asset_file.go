@@ -3,8 +3,10 @@ package asset
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/readium/go-toolkit/pkg/archive"
 	"github.com/readium/go-toolkit/pkg/fetcher"
@@ -12,12 +14,21 @@ import (
 	"github.com/readium/go-toolkit/pkg/util/url"
 )
 
+var zipSignatures = []string{
+	"PK\x03\x04",
+	"PK\x05\x06",
+	"PK\x07\x08",
+}
+
 // Represents a publication stored as a file on the local file system.
 type FileAsset struct {
-	uri            url.URL
-	mediatype      *mediatype.MediaType
-	knownMediaType *mediatype.MediaType
-	mediaTypeHint  string
+	uri                url.URL
+	mediatype          *mediatype.MediaType
+	knownMediaType     *mediatype.MediaType
+	mediaTypeHint      string
+	archiveFactory     archive.ArchiveFactory
+	factoryGiven       bool
+	sniffedWithFactory bool
 }
 
 func File(uri url.URL) *FileAsset {
@@ -65,7 +76,8 @@ func (a *FileAsset) MediaType(ctx context.Context) mediatype.MediaType {
 			fil, err := os.Open(a.realPath())
 			if err == nil { // No problem opening the file
 				defer fil.Close()
-				a.mediatype = mediatype.OfFile(ctx, fil, []string{a.mediaTypeHint}, nil, mediatype.Sniffers)
+				a.mediatype = mediatype.OfFileWithArchiveFactory(ctx, fil, a.archiveFactory, []string{a.mediaTypeHint}, nil, mediatype.Sniffers)
+				a.sniffedWithFactory = a.factoryGiven
 			}
 			if a.mediatype == nil { // Still nothing found
 				a.mediatype = &mediatype.Binary
@@ -73,6 +85,42 @@ func (a *FileAsset) MediaType(ctx context.Context) mediatype.MediaType {
 		}
 	}
 	return *a.mediatype
+}
+
+func (a *FileAsset) useArchiveFactory(factory archive.ArchiveFactory) {
+	if !a.factoryGiven {
+		a.archiveFactory = factory
+		a.factoryGiven = true
+		if a.knownMediaType == nil && !a.sniffedWithFactory {
+			a.mediatype = nil
+		}
+	}
+}
+
+func (a *FileAsset) meantAsZIP(path string) bool {
+	if a.knownMediaType != nil {
+		return a.knownMediaType.IsZIP()
+	}
+	if a.mediatype != nil && a.mediatype.IsZIP() {
+		return true
+	}
+	var exts []string
+	if ext := filepath.Ext(path); ext != "" {
+		exts = []string{ext[1:]}
+	}
+	if mt := mediatype.Of([]string{a.mediaTypeHint}, exts, mediatype.Sniffers); mt != nil && mt.IsZIP() {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	var start [4]byte
+	if _, err := io.ReadFull(f, start[:]); err != nil {
+		return false
+	}
+	return slices.Contains(zipSignatures, string(start[:]))
 }
 
 // Location implements RelativePublicationAsset
@@ -99,7 +147,9 @@ func (a *FileAsset) CreateRelativeFetcher(ctx context.Context, root url.URL) (fe
 	// The fetcher is sandboxed to the publication root: the parser normalizes the
 	// manifest's HREFs so that none escapes it, and HREFs handed to the publication
 	// later (e.g. from an incoming server request) must not reach outside it either.
-	return fetcher.NewFileFetcher("", rootPath), nil
+	return fetcher.NewFileFetcherWithOptions("", rootPath, fetcher.FileFetcherOptions{
+		ArchiveFactory: a.archiveFactory,
+	}), nil
 }
 
 // CreateFetcher implements PublicationAsset
@@ -113,8 +163,10 @@ func (a *FileAsset) CreateFetcher(ctx context.Context, dependencies Dependencies
 	if err != nil {
 		return nil, err
 	}
+	a.useArchiveFactory(dependencies.ArchiveFactory)
+	options := fetcher.FileFetcherOptions{ArchiveFactory: dependencies.ArchiveFactory}
 	if stat.IsDir() {
-		return fetcher.NewFileFetcher("", rfp), nil
+		return fetcher.NewFileFetcherWithOptions("", rfp, options), nil
 	} else {
 		factory, ok := dependencies.ArchiveFactory.(archive.SchemeSpecificArchiveFactory)
 		if ok {
@@ -128,7 +180,10 @@ func (a *FileAsset) CreateFetcher(ctx context.Context, dependencies Dependencies
 		if err == nil {
 			return af, nil
 		}
+		if a.meantAsZIP(rfp) {
+			return nil, err
+		}
 
-		return fetcher.NewFileFetcher(a.Name(), rfp), nil
+		return fetcher.NewFileFetcherWithOptions(a.Name(), rfp, options), nil
 	}
 }

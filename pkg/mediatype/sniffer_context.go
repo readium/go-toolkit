@@ -1,37 +1,73 @@
 package mediatype
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"io"
-	"slices"
+	"io/fs"
+	"path/filepath"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/readium/go-toolkit/pkg/archive"
 	"github.com/readium/go-toolkit/pkg/internal/extensions"
-	"github.com/readium/go-toolkit/pkg/util/url"
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/transform"
 )
+
+type archiveKindsResult struct {
+	comic bool
+	audio bool
+}
+
+type contentMemo struct {
+	mu sync.Mutex
+
+	stringLoaded bool
+	stringDoc    string
+	stringErr    error
+
+	xmlLoaded bool
+	xmlDoc    *XMLNode
+
+	rootLoaded bool
+	rootElem   *xml.Name
+
+	jsonLoaded bool
+	jsonDoc    map[string]any
+
+	kindsLoaded bool
+	kinds       archiveKindsResult
+	kindsOK     bool
+}
 
 // A companion type of [Sniffer] holding the type hints (file extensions, media types) and providing an access to the file content.
 type SnifferContext struct {
 	content        SnifferContent // Underlying content holder.
 	mediaTypes     []string       // Media type hints.
 	fileExtensions []string       // File extension hints.
+	archiveFactory archive.ArchiveFactory
 
 	// Memoized data
+	memo                    *contentMemo
 	_charset                encoding.Encoding
-	_contentAsString        string
-	_loadedContentAsString  bool
-	_contentAsXML           *XMLNode
-	_loadedContentAsXML     bool
-	_contentAsJSON          map[string]any
-	_loadedContentAsJSON    bool
 	_contentAsArchive       archive.Archive
 	_contentAsArchiveErr    error
 	_loadedContentAsArchive bool
+	_ownsArchive            bool
+}
+
+func (s *SnifferContext) memoized() *contentMemo {
+	if s.memo != nil {
+		return s.memo
+	}
+	return &contentMemo{}
 }
 
 // Media type hints.
@@ -57,7 +93,7 @@ func (s SnifferContext) FileExtensions() []string {
 
 // Finds the first [Charset] declared in the media types' `charset` parameter.
 func (s *SnifferContext) Charset() encoding.Encoding {
-	if s._charset == nil {
+	if s._charset != nil {
 		return s._charset // Memoized value
 	}
 	for _, mt := range s.MediaTypes() {
@@ -72,11 +108,14 @@ func (s *SnifferContext) Charset() encoding.Encoding {
 
 // Returns whether this context has any of the given file extensions, ignoring case.
 func (s SnifferContext) HasFileExtension(fileExtensions ...string) bool {
-	selfExtensions := s.FileExtensions()
-	for _, fileExtension := range fileExtensions {
-		lowerExt := strings.ToLower(fileExtension)
-		if slices.Contains(selfExtensions, lowerExt) {
-			return true
+	if len(s.fileExtensions) == 0 {
+		return false
+	}
+	for _, want := range fileExtensions {
+		for _, have := range s.fileExtensions {
+			if strings.EqualFold(have, want) {
+				return true
+			}
 		}
 	}
 	return false
@@ -84,7 +123,13 @@ func (s SnifferContext) HasFileExtension(fileExtensions ...string) bool {
 
 // Returns whether this context has any of the given media type, ignoring case and extra parameters.
 func (s SnifferContext) HasMediaType(mediaTypes ...string) bool {
+	if len(s.mediaTypes) == 0 {
+		return false
+	}
 	selfMediaTypes := s.MediaTypes()
+	if len(selfMediaTypes) == 0 {
+		return false
+	}
 	for _, rmt := range mediaTypes {
 		nmt, err := NewOfString(rmt)
 		if err == nil { // Only compare if no error parsing
@@ -114,22 +159,80 @@ func (s SnifferContext) HasMediaTypeWithType(types ...string) bool {
 // Content as plain text.
 // Extracts the charset parameter from the media type hints to figure out an encoding. Otherwise, UTF-8 is assumed.
 func (s SnifferContext) ContentAsString() (string, error) {
-	if !s._loadedContentAsString {
-		s._loadedContentAsString = true
+	m := s.memoized()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.stringLoaded {
+		m.stringLoaded = true
 		if s.content == nil {
-			return "", errors.New("no content has been loaded")
+			m.stringErr = errors.New("no content has been loaded")
+			return "", m.stringErr
 		}
-		if s.Charset() != nil {
-			decoded, err := s.Charset().NewDecoder().Bytes(s.content.Read())
+		raw := s.content.Read()
+		if cs := s.Charset(); cs != nil {
+			decoded, err := cs.NewDecoder().Bytes(raw)
 			if err != nil {
+				m.stringErr = err
 				return "", err
 			}
-			s._contentAsString = string(decoded)
-			return s._contentAsString, nil
+			m.stringDoc = string(decoded)
+		} else {
+			m.stringDoc = string(raw)
 		}
-		s._contentAsString = string(s.content.Read())
 	}
-	return s._contentAsString, nil
+	return m.stringDoc, m.stringErr
+}
+
+func (s SnifferContext) beginsWithHTMLDoctype() bool {
+	if s.content == nil {
+		return false
+	}
+	if fc, ok := s.content.(*SnifferFileContent); ok {
+		if fc.file == nil {
+			return false
+		}
+		info, err := fc.file.Stat()
+		if err != nil || info.Size() > MaxReadSize {
+			return false
+		}
+	}
+	stream := s.Stream()
+	if stream == nil {
+		return false
+	}
+	cs := s.Charset()
+	if cs != nil {
+		stream = transform.NewReader(stream, cs.NewDecoder())
+	}
+	br := bufio.NewReaderSize(stream, 4096)
+	for {
+		r, _, err := br.ReadRune()
+		if err != nil {
+			return false
+		}
+		if r == utf8.RuneError {
+			// Check if raw byte wasn't space; non-space ends leading space scan
+			return false
+		}
+		if unicode.IsSpace(r) {
+			continue
+		}
+		_ = br.UnreadRune()
+		break
+	}
+	var prefix [15]byte
+	if _, err := io.ReadFull(br, prefix[:]); err != nil {
+		return false
+	}
+	if !strings.EqualFold(string(prefix[:]), "<!doctype html>") {
+		return false
+	}
+	if cs != nil {
+		if _, err := io.Copy(io.Discard, br); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 type XMLNode struct {
@@ -139,46 +242,102 @@ type XMLNode struct {
 }
 
 // Content as an XML document.
-// TODO expand on this!
 func (s SnifferContext) ContentAsXML() *XMLNode {
-	if !s._loadedContentAsXML {
-		s._loadedContentAsXML = true
+	m := s.memoized()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.xmlLoaded {
+		m.xmlLoaded = true
 		var n XMLNode
 		stream := s.Stream()
 		if stream == nil {
 			return nil // No stream
 		}
-		err := xml.NewDecoder(stream).Decode(&n)
+		err := xml.NewDecoder(io.LimitReader(stream, MaxDocumentSize)).Decode(&n)
 		if err != nil {
 			return nil
 		}
-		s._contentAsXML = &n
+		m.xmlDoc = &n
 	}
-	return s._contentAsXML
+	return m.xmlDoc
+}
+
+const maxXMLLeadingText = 4096
+
+func (s SnifferContext) contentRootElement() *xml.Name {
+	m := s.memoized()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.rootLoaded {
+		m.rootLoaded = true
+		stream := s.Stream()
+		if stream == nil {
+			return nil
+		}
+		br := bufio.NewReaderSize(io.LimitReader(stream, MaxDocumentSize), maxXMLLeadingText)
+		peek, _ := br.Peek(maxXMLLeadingText)
+		peek = bytes.TrimPrefix(peek, []byte("\xef\xbb\xbf"))
+		if bytes.IndexByte(peek, '<') < 0 {
+			return nil
+		}
+		dec := xml.NewDecoder(br)
+		var root xml.Name
+		depth := 0
+		for {
+			tok, err := dec.Token()
+			if err != nil {
+				return nil
+			}
+			switch t := tok.(type) {
+			case xml.StartElement:
+				if depth == 0 {
+					root = t.Name
+				}
+				depth++
+			case xml.EndElement:
+				depth--
+				if depth == 0 {
+					m.rootElem = &root
+					return m.rootElem
+				}
+			}
+		}
+	}
+	return m.rootElem
 }
 
 // Content as an Archive instance.
-// Warning: Archive is only supported for a local file, for now.
 // The archive is opened once and memoized (both the handle and any error), so callers
 // must not close it; it's released when the sniffing context is closed with [Close].
 func (s *SnifferContext) ContentAsArchive(ctx context.Context) (archive.Archive, error) {
 	if !s._loadedContentAsArchive {
 		s._loadedContentAsArchive = true
 		s._contentAsArchive, s._contentAsArchiveErr = s.openArchive(ctx)
+		if s._contentAsArchive != nil {
+			s._ownsArchive = true
+		}
 	}
 	return s._contentAsArchive, s._contentAsArchiveErr
 }
 
+var errNoContent = errors.New("no content has been loaded")
+
 func (s *SnifferContext) openArchive(ctx context.Context) (archive.Archive, error) {
+	if s.content == nil {
+		return nil, errNoContent
+	}
+	factory := s.archiveFactory
+	if factory == nil {
+		factory = archive.NewArchiveFactory()
+	}
 	switch content := s.content.(type) {
 	case *SnifferFileContent:
-		u, err := url.FromFilepath(content.Name())
-		if err != nil {
-			return nil, err
-		}
-		return archive.NewArchiveFactory().Open(ctx, u, "")
+		return content.openArchive(ctx, factory)
 	case SnifferBytesContent:
-		return archive.NewArchiveFactory().OpenBytes(ctx, content.bytes, "")
+		if content.prefix {
+			return nil, errNotAnArchive
+		}
+		return factory.OpenBytes(ctx, content.bytes, "")
 	default:
 		return nil, errors.New("SnifferContent type does not support opening as an archive")
 	}
@@ -190,9 +349,12 @@ func (s *SnifferContext) openArchive(ctx context.Context) (archive.Archive, erro
 // closing fails gracefully rather than returning a closed handle.
 func (s *SnifferContext) Close() {
 	if s._contentAsArchive != nil {
-		s._contentAsArchive.Close()
+		if s._ownsArchive {
+			s._contentAsArchive.Close()
+		}
 		s._contentAsArchive = nil
 	}
+	s._ownsArchive = false
 	s._loadedContentAsArchive = true
 	s._contentAsArchiveErr = errClosedSnifferContext
 }
@@ -208,8 +370,11 @@ const MaxDocumentSize = extensions.MaxDocumentSize
 // Content parsed as generic JSON interface. Content larger than
 // MaxDocumentSize is not taken for JSON.
 func (s SnifferContext) ContentAsJSON() map[string]any {
-	if !s._loadedContentAsJSON {
-		s._loadedContentAsJSON = true
+	m := s.memoized()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.jsonLoaded {
+		m.jsonLoaded = true
 		stream := s.Stream()
 		if stream == nil {
 			return nil // No stream
@@ -219,9 +384,109 @@ func (s SnifferContext) ContentAsJSON() map[string]any {
 		if err != nil {
 			return nil
 		}
-		s._contentAsJSON = jd
+		m.jsonDoc = jd
 	}
-	return s._contentAsJSON
+	return m.jsonDoc
+}
+
+func (s SnifferContext) archiveKinds(ctx context.Context) (archiveKindsResult, bool) {
+	a, err := s.ContentAsArchive(ctx)
+	if err != nil || a == nil {
+		return archiveKindsResult{}, false
+	}
+	m := s.memoized()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.kindsLoaded {
+		m.kindsLoaded = true
+		m.kinds, m.kindsOK = classifyArchiveEntries(ctx, a)
+	}
+	return m.kinds, m.kindsOK
+}
+
+type archiveKindTracker struct {
+	content map[string]struct{}
+	allowed map[string]struct{}
+	ignored string
+	holds   bool
+	refused bool
+}
+
+func (k *archiveKindTracker) look(p, ext string) {
+	if k.refused || p == k.ignored {
+		return
+	}
+	if _, ok := k.content[ext]; ok {
+		k.holds = true
+	} else if _, ok := k.allowed[ext]; !ok {
+		_, k.refused = knownExtensionsSet()[ext]
+	}
+}
+
+func classifyArchiveEntries(ctx context.Context, a archive.Archive) (archiveKindsResult, bool) {
+	if ctx.Err() != nil {
+		return archiveKindsResult{}, false
+	}
+	comic := archiveKindTracker{
+		content: cbz_pictures,
+		allowed: cbz_extensions,
+		ignored: "index.html",
+	}
+	audio := archiveKindTracker{
+		content: zab_audio,
+		allowed: zab_extensions,
+	}
+	visit := func(zf archive.Entry) error {
+		p := zf.Path()
+		if extensions.IsHiddenOrThumbs(p) {
+			return nil
+		}
+		fext := strings.ToLower(filepath.Ext(p))
+		if len(fext) > 1 {
+			fext = fext[1:]
+		} else {
+			fext = ""
+		}
+		comic.look(strings.ToLower(p), fext)
+		audio.look(strings.ToLower(p), fext)
+		if comic.refused && audio.refused {
+			return fs.SkipAll
+		}
+		return nil
+	}
+
+	if walker, ok := a.(archive.EntriesWalker); ok {
+		if err := walker.WalkEntries(ctx, visit); err != nil {
+			return archiveKindsResult{}, false
+		}
+	} else if lister, ok := a.(archive.EntriesLister); ok {
+		entries, err := lister.ListEntries()
+		if err != nil {
+			return archiveKindsResult{}, false
+		}
+		for _, e := range entries {
+			if ctx.Err() != nil {
+				return archiveKindsResult{}, false
+			}
+			if visit(e) == fs.SkipAll {
+				break
+			}
+		}
+	} else {
+		for _, e := range a.Entries() {
+			if ctx.Err() != nil {
+				return archiveKindsResult{}, false
+			}
+			if visit(e) == fs.SkipAll {
+				break
+			}
+		}
+	}
+
+	return archiveKindsResult{
+		comic: comic.holds && !comic.refused,
+		audio: audio.holds && !audio.refused,
+	}, true
 }
 
 // Raw bytes stream of the content.
@@ -293,10 +558,7 @@ func (s *SnifferContext) ContainsArchiveEntryAt(ctx context.Context, path string
 		return false
 	}
 	_, err = a.Entry(path)
-	if err != nil {
-		return false
-	}
-	return true
+	return err == nil
 }
 
 // Returns the Archive entry data at the given [path] in this file, or nil

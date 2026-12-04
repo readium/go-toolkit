@@ -95,11 +95,11 @@ func PublicationCollectionFromJSON(rawJson any) (*PublicationCollection, error) 
 func (pc *PublicationCollection) UnmarshalJSON(b []byte) error {
 	var object map[string]any
 	err := json.Unmarshal(b, &object)
-	if err != nil {
+	if err != nil || object == nil {
 		return err
 	}
 	fpc, err := PublicationCollectionFromJSON(object)
-	if err != nil {
+	if err != nil || fpc == nil {
 		return err
 	}
 	*pc = *fpc

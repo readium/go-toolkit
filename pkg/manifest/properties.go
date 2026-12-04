@@ -90,6 +90,10 @@ func (p Properties) Layout() Layout {
 }
 
 // Indicates that a resource is encrypted/obfuscated and provides relevant information for decryption.
+//
+// An "encrypted" object lacking the algorithm it requires still declares the
+// resource encrypted, rather than in the clear: its Algorithm is empty, which
+// no decryptor supports.
 func (p Properties) Encryption() *Encryption {
 	v := p.Get("encrypted")
 	if v == nil {
@@ -99,24 +103,23 @@ func (p Properties) Encryption() *Encryption {
 	if mp == nil || !ok {
 		return nil
 	}
-	enc, err := EncryptionFromJSON(mp)
-	if err != nil {
-		return nil
-	}
-	return enc
+	return encryptionFromJSON(mp)
 }
 
 // Identifies content contained in the linked resource, that cannot be strictly identified using a media type.
 func (p Properties) Contains() []string {
-	v := p.Get("contains")
-	if v == nil {
-		return nil
+	switch v := p.Get("contains").(type) {
+	case []string:
+		return v // Maybe TODO: it's a set
+	case []any:
+		// A list as encoding/json decodes it, read as the set it is.
+		cv, err := parseSliceOrString(v, true)
+		if err != nil {
+			return nil
+		}
+		return cv
 	}
-	cv, ok := v.([]string)
-	if !ok {
-		return nil
-	}
-	return cv // Maybe TODO: it's a set
+	return nil
 }
 
 func (p Properties) Hash() HashList {

@@ -3,9 +3,11 @@ package url
 import (
 	gurl "net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateFromInvalidURL(t *testing.T) {
@@ -528,4 +530,52 @@ func TestFilepathRelative(t *testing.T) {
 		return
 	}
 	assert.Equal(t, abs, u.(AbsoluteURL).ToFilepath())
+}
+
+func TestNormalizePathEscapes(t *testing.T) {
+	assert.Equal(t, "dir/A%2F~%3A%zz%", normalizePathEscapes("dir/%41%2f%7e%3a%zz%"))
+
+	u, err := RelativeURLFromString("dir/%41%2f%7e%3a")
+	require.NoError(t, err)
+	assert.Equal(t, "dir/A%2F~%3A", u.Normalize().Raw().RawPath)
+
+	longPath := "dir/" + strings.Repeat("%2f%41", 1000)
+	lu, err := RelativeURLFromString(longPath)
+	require.NoError(t, err)
+	allocs := testing.AllocsPerRun(20, func() {
+		_ = lu.Normalize()
+	})
+	assert.LessOrEqual(t, allocs, 8.0)
+}
+
+func TestNormalizeHostBoundsPortAndCase(t *testing.T) {
+	// Port preserved on IDN host
+	u1, err := AbsoluteURLFromString("http://例え.テスト:8080/a")
+	require.NoError(t, err)
+	assert.Equal(t, "http://xn--r8jz45g.xn--zckzah:8080/a", u1.Normalize().String())
+
+	// Case-insensitive host matching (ASCII & IDN)
+	uUpper, err := AbsoluteURLFromString("http://BÜCHER.EXAMPLE.COM:8080/a")
+	require.NoError(t, err)
+	uLower, err := AbsoluteURLFromString("http://bücher.example.com:8080/a")
+	require.NoError(t, err)
+	assert.True(t, uUpper.Equivalent(uLower))
+
+	// U+0130 stays distinct from ASCII 'i'
+	uDotI, err := AbsoluteURLFromString("http://\u0130.example/a")
+	require.NoError(t, err)
+	uASCII, err := AbsoluteURLFromString("http://i.example/a")
+	require.NoError(t, err)
+	assert.False(t, uDotI.Equivalent(uASCII))
+
+	// IPv6 literal untouched
+	uIPv6, err := AbsoluteURLFromString("http://[FE80::1]:8080/a")
+	require.NoError(t, err)
+	assert.Equal(t, "http://[FE80::1]:8080/a", uIPv6.Normalize().String())
+
+	// Overly long label skips IDNA quickly
+	longHost := strings.Repeat("ü", 200) + ".example:8080"
+	uLong, err := AbsoluteURLFromString("http://" + longHost + "/a")
+	require.NoError(t, err)
+	assert.Equal(t, longHost, uLong.Normalize().Raw().Host)
 }

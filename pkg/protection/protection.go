@@ -70,9 +70,17 @@ func MergeEncryption(a, b manifest.Encryption) (manifest.Encryption, error) {
 		}
 		return e.Compression
 	}
+	nameOr := func(s, fallback string) string {
+		if s == "" {
+			return fallback
+		}
+		return s
+	}
 	switch {
-	case a.Scheme != b.Scheme || a.Algorithm != b.Algorithm:
-		return a, errors.Errorf("declared encrypted differently, with %s and %s", a.Algorithm, b.Algorithm)
+	case a.Algorithm != b.Algorithm:
+		return a, errors.Errorf("declared encrypted differently, with %s and %s", nameOr(a.Algorithm, "no algorithm"), nameOr(b.Algorithm, "no algorithm"))
+	case a.Scheme != b.Scheme:
+		return a, errors.Errorf("declared encrypted differently, with the schemes %s and %s", nameOr(a.Scheme, "no scheme"), nameOr(b.Scheme, "no scheme"))
 	case compression(a) != compression(b):
 		return a, errors.Errorf("declared encrypted with different compressions, %q and %q", a.Compression, b.Compression)
 	case a.OriginalLength > 0 && b.OriginalLength > 0 && a.OriginalLength != b.OriginalLength:

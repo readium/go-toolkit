@@ -102,43 +102,21 @@ func escape(s string, mode encoding) string {
 		return s
 	}
 
-	var buf [64]byte
-	var t []byte
-
-	required := len(s) + 2*hexCount
-	if required <= len(buf) {
-		t = buf[:required]
-	} else {
-		t = make([]byte, required)
-	}
-
-	if hexCount == 0 {
-		copy(t, s)
-		for i := 0; i < len(s); i++ {
-			if s[i] == ' ' {
-				t[i] = '+'
-			}
-		}
-		return string(t)
-	}
-
-	j := 0
+	var b strings.Builder
+	b.Grow(len(s) + 2*hexCount)
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case c == ' ' && mode == encodeQueryComponent:
-			t[j] = '+'
-			j++
+			b.WriteByte('+')
 		case shouldEscape(c, mode):
-			t[j] = '%'
-			t[j+1] = upperhex[c>>4]
-			t[j+2] = upperhex[c&15]
-			j += 3
+			b.WriteByte('%')
+			b.WriteByte(upperhex[c>>4])
+			b.WriteByte(upperhex[c&15])
 		default:
-			t[j] = s[i]
-			j++
+			b.WriteByte(c)
 		}
 	}
-	return string(t)
+	return b.String()
 }
 
 // unescape unescapes a string; the mode specifies

@@ -31,7 +31,9 @@ func TestPlaylistTOCSkipsOversizedPlaylists(t *testing.T) {
 		f, err := fetcher.NewArchiveFetcherFromPath(t.Context(), path)
 		require.NoError(t, err)
 		defer f.Close()
-		return playlistTOC(t.Context(), f, manifest.LinkList{track})
+		links, err := f.Links(t.Context())
+		require.NoError(t, err)
+		return playlistTOC(t.Context(), f, links, manifest.LinkList{track})
 	}
 
 	assert.NotEmpty(t, toc([]byte("track1.mp3\n")))

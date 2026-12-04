@@ -1,6 +1,7 @@
 package mediatype
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -564,4 +565,30 @@ func TestMediatypeIsPublication(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, mt.IsPublication(), r+" should be a publication")
 	}
+}
+
+func TestMediaTypeComparisonAndMaxParameters(t *testing.T) {
+	a, err := New("image/jpeg;a=\"b=c\"", "", "")
+	require.NoError(t, err)
+	b, err := New("image/jpeg;a=b", "", "")
+	require.NoError(t, err)
+	assert.False(t, a.Contains(&b))
+	assert.True(t, JPEG.Contains(&a))
+
+	// MaxParameters bound (#34)
+	var many strings.Builder
+	many.WriteString("image/png")
+	for i := range 33 {
+		many.WriteString(";p")
+		many.WriteString(string(rune('a' + i/26)))
+		many.WriteString(string(rune('a' + i%26)))
+		many.WriteString("=v")
+	}
+	_, err = New(many.String(), "", "")
+	assert.Error(t, err)
+
+	// Quoted semicolons don't count toward MaxParameters
+	quoted := `text/plain; param="` + strings.Repeat(";", 40) + `"`
+	_, err = New(quoted, "", "")
+	assert.NoError(t, err)
 }

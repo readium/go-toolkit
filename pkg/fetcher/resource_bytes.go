@@ -64,6 +64,9 @@ func (r *BytesResource) Read(ctx context.Context, start int64, end int64) ([]byt
 func (r *BytesResource) Stream(ctx context.Context, w io.Writer, start int64, end int64) (int64, *ResourceError) {
 	if r._bytes == nil {
 		r._bytes = r.loader()
+		if len(r._bytes) == 0 {
+			return -1, Other(errors.New("BytesResource has empty bytes"))
+		}
 	}
 	data, rerr := sliceRange(r._bytes, start, end)
 	if rerr != nil {
