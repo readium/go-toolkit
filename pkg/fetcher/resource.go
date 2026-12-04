@@ -20,6 +20,7 @@ import (
 	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/util/url"
+	"golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
@@ -333,6 +334,8 @@ func parseXML(bin []byte) (*xmlquery.Node, *ResourceError) {
 		Decoder: &xmlquery.DecoderOptions{
 			Strict: true,
 			Entity: xml.HTMLEntity,
+			// xmlquery copies this field over its parser default, so nil rejects every non-UTF-8 declaration: https://github.com/antchfx/xmlquery/blob/v1.5.1/options.go#L29-L34
+			CharsetReader: charset.NewReaderLabel,
 		},
 	})
 	if err != nil {
