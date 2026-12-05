@@ -1,8 +1,20 @@
 # Readium Go Toolkit
 
-**Looking for the `rwp` command-line tools? Checkout the new [Readium CLI](https://github.com/readium/cli) repo!**
+The Readium Go Toolkit aims to be a comprehensive SDK for e-books of various formats, covering parsing, streaming, extraction, protection, and eventually sampling & conversion. Supported formats include EPUB, WebPub (including DiViNa, Audiobook profiles), PDF (WIP), CBZ, various audiobook file formats, and even simple folders containing images or audio files.
 
-More documentation coming soon!
+The Go Toolkit powers the [`readium` CLI](https://github.com/readium/cli), a production-ready command-line application that uses almost all functionality offered by this codebase.
+
+Documentation is a work-in-progress, feel free to contribute code snippets and usage guides!
+
+## Planned features
+
+- Sample generator
+- EPUB & WebPub packager
+- Web Content Protection (WCP)
+- Simulated page count calculation
+- Improved PDF metadata extraction and streaming
+- Better comic metadata support, CBR support
+- OPDS 2
 
 ## Build tags
 
