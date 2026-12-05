@@ -93,20 +93,6 @@
 //     renamed or linked to their path afterwards isn't read.
 //   - Provider certificates whose key usage doesn't allow signatures can't
 //     sign licenses.
-//
-// # Scope
-//
-// Licenses are read, not issued: generating them, and their lifecycle
-// (status documents, renewals, returns), are the License Server's job.
-// Content keys are given by the caller, who is responsible for storing them,
-// typically in a License Server. Every LCP encryption profile is recognized
-// (see [Profile]), and licenses of other profiles are refused, but user keys
-// can only be derived from passphrases for the basic profile: production
-// profiles require EDRLab-certified libraries.
-//
-// The code is derived from readium-lcp-server (Copyright (c) 2016 Readium
-// Foundation, BSD-3-Clause), rewritten to stream resources and to build on
-// the toolkit's assets, fetchers, parsers and manifest model.
 package lcp
 
 import (
