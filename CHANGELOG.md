@@ -4,13 +4,13 @@ All notable changes to this project will be documented in this file.
 
 **Warning:** Features marked as *alpha* may change or be removed in a future release without notice. Use with caution.
 
-## [Unreleased]
+## [0.18.0]
 
 ### Added
 
-- The rich audiobook parser reads explicit author, narrator, publisher, subtitle, description and sort-title fields from iTunes MP4 tags. It records the iTunes album ID as an alternate publication identifier and associates an artist or composer ID with the matching author
+- The rich audiobook parser reads explicit author, narrator, publisher, subtitle, description and sort-title fields from iTunes MP4 tags. It records the iTunes album ID as an alternate publication identifier and associates an artist or composer ID with the matching author. This may be fine-tuned in the next version based on the discussions in [this PR](https://github.com/readium/architecture/pull/199)
 - `archive.ZIPOptions`, `GoZIPArchiveConfig`, `NewGoZIPArchiveWithConfig`, `NewArchiveFactoryWithOptions`, `NewHTTPArchiveFactoryWithOptions`, `NewS3ArchiveFactoryWithOptions` and `NewGCSArchiveFactoryWithOptions` configure per-archive ZIP decompressors, legacy filename decoders (`DecodeName` and `DecodeNames`), and archive size bounds without mutating process-wide `archive/zip` state. `DefaultArchiveFactory.CanOpen` complements `CanOpenScheme`
-- `archive.EntriesWalker` lets callers walk archive or exploded-directory entries incrementally with context cancellation and early termination (`fs.SkipAll`)
+- `archive.EntriesWalker` lets callers walk archive or exploded-directory entries incrementally with context cancellation and early termination (`fs.SkipAll`). This function avoids breaking the existing `Entries` one for backwards-compat
 - `mediatype.PSD` (`image/vnd.adobe.photoshop`) is recognized as a bitmap format (while excluded from `IsPrecompressed()`), and `SniffBitmap` falls back to magic-byte signatures for PNG, JPEG, GIF, WebP, TIFF, BMP, AVIF, JPEG XL and PSD when hints or extensions do not identify another format
 - `mediatype.OfHints`, `OfArchive`, `OfBytesPrefix`, `OfFileWithArchiveFactory` and `OfBytesWithArchiveFactory` expose light hint-only sniffing, sniffing of an already-opened archive, safe prefix sniffing without treating embedded ZIPs as the outer container, and custom archive factories during sniffing
 - `fetcher.FileFetcherOptions`, `DefaultMaxListedEntries` and `NewFileFetcherWithOptions` bound directory listings and propagate custom archive factories during folder sniffing; `fetcher.ReadResourceAsStringUpTo`, `converter.MaxDocumentSize` and `iterator.MaxDocumentSize` bound whole-document reads into memory
