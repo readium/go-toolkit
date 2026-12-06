@@ -105,8 +105,8 @@ func TestLocationsUnmarshalJSON(t *testing.T) {
 	}`), &l))
 	assert.Equal(t, Locations{
 		Fragments:        []string{"p=4", "frag34"},
-		Progression:      extensions.Pointer(0.74),
-		TotalProgression: extensions.Pointer(0.32),
+		Progression:      new(0.74),
+		TotalProgression: new(0.32),
 		Position:         extensions.Pointer[uint](42),
 		OtherLocations: map[string]any{
 			"other": "other-location",
@@ -139,15 +139,15 @@ func TestLocationsUnmarshalIgnoresNegativePosition(t *testing.T) {
 func TestLocationsUnmarshalIgnoresProgressionOutOfRange(t *testing.T) {
 	var l1 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"progression": 0.5}`), &l1))
-	assert.Equal(t, Locations{Progression: extensions.Pointer(0.5)}, l1)
+	assert.Equal(t, Locations{Progression: new(0.5)}, l1)
 
 	var l2 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"progression": 0}`), &l2))
-	assert.Equal(t, Locations{Progression: extensions.Pointer(0.0)}, l2)
+	assert.Equal(t, Locations{Progression: new(0.0)}, l2)
 
 	var l3 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"progression": 1}`), &l3))
-	assert.Equal(t, Locations{Progression: extensions.Pointer(1.0)}, l3)
+	assert.Equal(t, Locations{Progression: new(1.0)}, l3)
 
 	var l4 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"progression": -0.5}`), &l4))
@@ -161,15 +161,15 @@ func TestLocationsUnmarshalIgnoresProgressionOutOfRange(t *testing.T) {
 func TestLocationsUnmarshalIgnoresTotalProgressionOutOfRange(t *testing.T) {
 	var l1 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"totalProgression": 0.5}`), &l1))
-	assert.Equal(t, Locations{TotalProgression: extensions.Pointer(0.5)}, l1)
+	assert.Equal(t, Locations{TotalProgression: new(0.5)}, l1)
 
 	var l2 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"totalProgression": 0}`), &l2))
-	assert.Equal(t, Locations{TotalProgression: extensions.Pointer(0.0)}, l2)
+	assert.Equal(t, Locations{TotalProgression: new(0.0)}, l2)
 
 	var l3 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"totalProgression": 1}`), &l3))
-	assert.Equal(t, Locations{TotalProgression: extensions.Pointer(1.0)}, l3)
+	assert.Equal(t, Locations{TotalProgression: new(1.0)}, l3)
 
 	var l4 Locations
 	require.NoError(t, json.Unmarshal([]byte(`{"totalProgression": -0.5}`), &l4))
@@ -193,9 +193,9 @@ func TestLocationsMinimalJSON(t *testing.T) {
 func TestLocationsJSON(t *testing.T) {
 	s, err := json.Marshal(&Locations{
 		Fragments:        []string{"p=4", "frag34"},
-		Progression:      extensions.Pointer(0.74),
+		Progression:      new(0.74),
 		Position:         extensions.Pointer[uint](42),
-		TotalProgression: extensions.Pointer(25.32),
+		TotalProgression: new(25.32),
 		OtherLocations: map[string]any{
 			"other": "other-location",
 		},

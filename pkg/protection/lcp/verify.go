@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/pkg/errors"
@@ -127,10 +128,8 @@ func (l *License) verifySignature(roots *x509.CertPool) (provider, issuer *x509.
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, form := range forms {
-		if verify(form) {
-			return cert, issuer, nil
-		}
+	if slices.ContainsFunc(forms, verify) {
+		return cert, issuer, nil
 	}
 	return nil, nil, ErrInvalidSignature
 }

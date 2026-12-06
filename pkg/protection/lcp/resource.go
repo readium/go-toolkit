@@ -162,8 +162,7 @@ func streamRangeThrough(ctx context.Context, res fetcher.Resource, start, end in
 }
 
 func toResourceError(err error) *fetcher.ResourceError {
-	var rerr *fetcher.ResourceError
-	if errors.As(err, &rerr) {
+	if rerr, ok := errors.AsType[*fetcher.ResourceError](err); ok {
 		return rerr
 	}
 	return fetcher.Other(err)

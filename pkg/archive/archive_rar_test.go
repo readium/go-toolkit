@@ -163,11 +163,11 @@ func compressRAR5Literals(data []byte) []byte {
 		bw.writeBits(uint32(v), 4)
 	}
 	// Main table: 256 × length 8 (sym 8, repeat 138, repeat 117 => 1+138+117=256)
-	bw.writeBits(0b01, 2)       // 8
-	bw.writeBits(0b10, 2)       // sym 17 (repeat prev 11+127=138)
-	bw.writeBits(127, 7)        // 138
-	bw.writeBits(0b10, 2)       // sym 17 (repeat prev 11+106=117)
-	bw.writeBits(106, 7)        // 117
+	bw.writeBits(0b01, 2) // 8
+	bw.writeBits(0b10, 2) // sym 17 (repeat prev 11+127=138)
+	bw.writeBits(127, 7)  // 138
+	bw.writeBits(0b10, 2) // sym 17 (repeat prev 11+106=117)
+	bw.writeBits(106, 7)  // 117
 	// Remaining 50 main + 64 offset + 16 lowoffset + 44 length = 174 zeros
 	// (138 + 36 = 174)
 	bw.writeBits(0b11, 2) // sym 19 (repeat zero 11+127=138)
@@ -317,7 +317,7 @@ func compressRAR5SolidCopy(backDist, copyLen int, suffix []byte) []byte {
 	writeZeros(60)
 
 	// Emit match copying from preceding solid file, then suffix ASCII bytes.
-	bw.writeBits(0, 1)                 // matchSym (len 1, code 0)
+	bw.writeBits(0, 1)                  // matchSym (len 1, code 0)
 	bw.writeBits(uint32(backDist-1), 2) // offset slot (len 2)
 	for _, b := range suffix {
 		bw.writeBits(0x80|uint32(b), 8) // ASCII literal (code 10000000 | b)
@@ -552,9 +552,9 @@ func buildRAR4Archive(t *testing.T, entries []rarTestEntry) []byte {
 		body = binary.LittleEndian.AppendUint32(body, unpSize)
 		body = append(body, 3) // HostOS Unix
 		body = binary.LittleEndian.AppendUint32(body, crcVal)
-		body = binary.LittleEndian.AppendUint32(body, 0)    // DOS time
-		body = append(body, 29)                             // unpack ver
-		body = append(body, 0x30)                           // method 0 = store
+		body = binary.LittleEndian.AppendUint32(body, 0) // DOS time
+		body = append(body, 29)                          // unpack ver
+		body = append(body, 0x30)                        // method 0 = store
 		body = binary.LittleEndian.AppendUint16(body, uint16(len(nameBytes)))
 		attr := uint32(0o644)
 		if e.isSymlink {
@@ -817,9 +817,7 @@ func TestRAR5SolidArchive(t *testing.T) {
 	// Concurrent reads on solid entries must be race-free.
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			got2, err := e2.Read(0, 0)
 			assert.NoError(t, err)
 			assert.Equal(t, e2Data, got2)
@@ -827,7 +825,7 @@ func TestRAR5SolidArchive(t *testing.T) {
 			got1, err := e1.Read(0, 0)
 			assert.NoError(t, err)
 			assert.Equal(t, e1Data, got1)
-		}()
+		})
 	}
 	wg.Wait()
 }

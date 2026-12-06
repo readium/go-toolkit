@@ -27,7 +27,7 @@ func encryptZipCrypto(password string, plaintext []byte, checkByte byte) []byte 
 	state := newZipCryptoState(password)
 	out := make([]byte, zipCryptoHeaderLen+len(plaintext))
 	// Deterministic 11-byte nonce + check byte.
-	for i := 0; i < zipCryptoHeaderLen-1; i++ {
+	for i := range zipCryptoHeaderLen - 1 {
 		out[i] = byte(0x31 + i)
 	}
 	out[zipCryptoHeaderLen-1] = checkByte
@@ -72,7 +72,7 @@ func encryptWinZipAES(t *testing.T, password string, strength byte, plaintext []
 	ksPos := aes.BlockSize
 	for i := range ciphertext {
 		if ksPos == aes.BlockSize {
-			for j := 0; j < aes.BlockSize; j++ {
+			for j := range aes.BlockSize {
 				counter[j]++
 				if counter[j] != 0 {
 					break
@@ -549,9 +549,7 @@ func TestRemoteEncryptedZIPAndConcurrency(t *testing.T) {
 
 		var wg sync.WaitGroup
 		for range 8 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				ez, err := a.Entry("zc_stored.txt")
 				assert.NoError(t, err)
 				dz, err := ez.Read(0, 0)
@@ -563,7 +561,7 @@ func TestRemoteEncryptedZIPAndConcurrency(t *testing.T) {
 				da, err := ea.Read(0, 0)
 				assert.NoError(t, err)
 				assert.Equal(t, aesPlain, da)
-			}()
+			})
 		}
 		wg.Wait()
 		a.Close()

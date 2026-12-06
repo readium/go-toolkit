@@ -317,14 +317,12 @@ func awsErrorToException(err error) *ResourceError {
 	var notFound *types.NotFound
 	var noSuchKey *types.NoSuchKey
 	var noSuchBucket *types.NoSuchBucket
-	var invalidObjectState *types.InvalidObjectState
 	if errors.As(err, &notFound) || errors.As(err, &noSuchKey) || errors.As(err, &noSuchBucket) {
 		return NotFound(err)
-	} else if errors.As(err, &invalidObjectState) {
+	} else if _, ok := errors.AsType[*types.InvalidObjectState](err); ok {
 		return BadRequest(err)
 	} else {
-		var ae smithy.APIError
-		if errors.As(err, &ae) {
+		if ae, ok := errors.AsType[smithy.APIError](err); ok {
 			if ae.ErrorCode() == "AccessDenied" {
 				return Forbidden(err)
 			}

@@ -185,16 +185,16 @@ func (r *zipCryptoReader) Read(p []byte) (int, error) {
 // winZipAESReader streams AES-CTR (little-endian counter starting at 1)
 // decryption while computing HMAC-SHA1-80 over the ciphertext.
 type winZipAESReader struct {
-	raw        io.Reader
-	remaining  uint64
-	block      cipher.Block
-	counter    [aes.BlockSize]byte
-	keystream  [aes.BlockSize]byte
-	ksPos      int
-	mac        hash.Hash
-	authDone   bool
-	authErr    error
-	fileName   string
+	raw       io.Reader
+	remaining uint64
+	block     cipher.Block
+	counter   [aes.BlockSize]byte
+	keystream [aes.BlockSize]byte
+	ksPos     int
+	mac       hash.Hash
+	authDone  bool
+	authErr   error
+	fileName  string
 }
 
 func newWinZipAESReader(raw io.Reader, f *zip.File, info winZipAESInfo, password string) (*winZipAESReader, error) {
@@ -240,7 +240,7 @@ func newWinZipAESReader(raw io.Reader, f *zip.File, info winZipAESInfo, password
 
 func (r *winZipAESReader) nextKeystreamBlock() {
 	// WinZip AES-CTR uses a 128-bit little-endian counter starting at 1.
-	for i := 0; i < aes.BlockSize; i++ {
+	for i := range aes.BlockSize {
 		r.counter[i]++
 		if r.counter[i] != 0 {
 			break
@@ -309,7 +309,7 @@ func (r *winZipAESReader) Read(p []byte) (int, error) {
 	if n > 0 {
 		_, _ = r.mac.Write(p[:n])
 		r.remaining -= uint64(n)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if r.ksPos == aes.BlockSize {
 				r.nextKeystreamBlock()
 			}
