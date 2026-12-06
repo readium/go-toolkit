@@ -385,6 +385,31 @@ func TestMediatypeIsZIP(t *testing.T) {
 	assert.True(t, mt.IsZIP())
 }
 
+func TestMediatypeIsRARAndArchive(t *testing.T) {
+	mt, err := NewOfString("text/plain")
+	require.NoError(t, err)
+	assert.False(t, mt.IsRAR())
+	assert.False(t, mt.IsArchive())
+
+	for _, s := range []string{
+		"application/vnd.rar",
+		"application/vnd.comicbook-rar",
+		"application/custom+rar",
+	} {
+		mt, err = NewOfString(s)
+		require.NoError(t, err)
+		assert.True(t, mt.IsRAR(), s)
+		assert.True(t, mt.IsArchive(), s)
+		assert.True(t, mt.IsPrecompressed(), s)
+		assert.False(t, mt.IsZIP(), s)
+	}
+
+	mt, err = NewOfString("application/epub+zip")
+	require.NoError(t, err)
+	assert.True(t, mt.IsArchive())
+	assert.False(t, mt.IsRAR())
+}
+
 func TestMediatypeIsJSON(t *testing.T) {
 	mt, err := NewOfString("text/plain")
 	require.NoError(t, err)
@@ -553,6 +578,7 @@ func TestMediatypeIsPublication(t *testing.T) {
 		"application/divina+json",
 		"application/webpub+zip",
 		"application/webpub+json",
+		"application/vnd.comicbook-rar",
 		"application/vnd.comicbook+zip",
 		"application/epub+zip",
 		"application/lpf+zip",

@@ -138,7 +138,7 @@ func (a *GCSAsset) CreateFetcher(ctx context.Context, dependencies Dependencies,
 		a.isDir = &isDir
 	}
 
-	if isDir || !a.MediaType(ctx).IsZIP() {
+	if isDir || !a.MediaType(ctx).IsArchive() {
 		base := ""
 		if !isDir {
 			// There's some problem checking for the file's existance

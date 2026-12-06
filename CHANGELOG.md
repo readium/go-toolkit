@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 **Warning:** Features marked as *alpha* may change or be removed in a future release without notice. Use with caution.
 
+## [Unreleased]
+
+### Added
+
+- Read-only RAR archive support in `pkg/archive` (RAR 1.5–4.x and RAR 5.0 / WinRAR 7.x; stored and compressed; non-solid and solid; password-protected files and encrypted headers) using pure-Go `github.com/nwaples/rardecode/v2`. `DefaultArchiveFactory` (`Open`, `OpenBytes`, `OpenReader`) and remote archive factories (`HTTPArchiveFactory`, `S3ArchiveFactory`, `GCSArchiveFactory`) auto-detect RAR alongside ZIP by magic bytes without adding extra requests for remote ZIPs. Includes a RAR4/RAR5 block-header scanner for O(1) seekable ranged reads and local `sendfile` streaming of stored unencrypted entries, `CRC32Checksum()`, and raw compressed access for non-solid compressed entries
+- New RAR and combined archive configuration APIs in `pkg/archive`: `RAROptions`, `RARArchiveConfig`, `ArchiveOptions`, `DefaultRARMaxDictionarySize` (128 MiB default dictionary limit), `CompressionMethodRAR`, `NewRARArchive`, `NewRARArchiveWithConfig`, `NewArchiveFactoryWithArchiveOptions`, `NewHTTPArchiveFactoryWithArchiveOptions`, `NewS3ArchiveFactoryWithArchiveOptions`, `NewGCSArchiveFactoryWithArchiveOptions`, and `IsRAR`
+- Password-protected ZIP decryption in `pkg/archive` supporting Traditional PKWARE (`ZipCrypto`, including data-descriptor check bytes) and WinZip AES (`AE-1` and `AE-2` with AES-128, AES-192, and AES-256 via PBKDF2-HMAC-SHA1, little-endian AES-CTR, and HMAC-SHA1-80 authentication) across local, in-memory, `ReaderAt`, and remote HTTP/S3/GCS archives, plus `GoZIPArchiveConfig.Password` and `archive.ErrBadPassword`. Encrypted entries without a password and unsupported schemes (PKWARE Strong Encryption, WinZip AE-3) continue to return `zip.ErrAlgorithm`
+- `MediaType.IsRAR()` and `MediaType.IsArchive()` helpers in `pkg/mediatype`
+
+### Changed
+
+- `mediatype.SniffArchive` now classifies `.cbr`, `application/vnd.comicbook-rar`, `application/x-cbr`, and content-sniffed RAR comic archives as `mediatype.CBR` rather than `mediatype.CBZ`; `MediaType.IsPublication()` now includes `CBR`, and `MediaType.IsPrecompressed()` includes RAR formats via `IsArchive()`
+- `FileAsset`, `HTTPAsset`, `S3Asset`, and `GCSAsset` now recognize RAR and CBR archives alongside ZIP archives when sniffing and creating archive fetchers
+
 ## [0.18.0]
 
 ### Added

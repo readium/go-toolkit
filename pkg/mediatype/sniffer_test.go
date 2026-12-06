@@ -3,6 +3,8 @@ package mediatype
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"io"
 	"mime"
 	"os"
@@ -186,12 +188,69 @@ func TestSniffCBZ(t *testing.T) {
 	assert.Equal(t, &CBZ, OfExtension("cbz"))
 	assert.Equal(t, &CBZ, OfString("application/vnd.comicbook+zip"))
 	assert.Equal(t, &CBZ, OfString("application/x-cbz"))
-	assert.Equal(t, &CBZ, OfString("application/x-cbr"))
 
 	testCbz, err := os.Open(filepath.Join("testdata", "cbz.unknown"))
 	require.NoError(t, err)
 	defer testCbz.Close()
 	assert.Equal(t, &CBZ, OfFileOnly(t.Context(), testCbz))
+}
+
+func buildTestRAR5Stored(entries map[string][]byte) []byte {
+	appendVarint := func(b []byte, v uint64) []byte {
+		var tmp [binary.MaxVarintLen64]byte
+		n := binary.PutUvarint(tmp[:], v)
+		return append(b, tmp[:n]...)
+	}
+	frame := func(htype uint64, data, payload []byte) []byte {
+		var body []byte
+		body = appendVarint(body, htype)
+		var flags uint64
+		if len(payload) > 0 {
+			flags = 0x0002
+		}
+		body = appendVarint(body, flags)
+		if len(payload) > 0 {
+			body = appendVarint(body, uint64(len(payload)))
+		}
+		body = append(body, data...)
+		hdr := append(appendVarint(nil, uint64(len(body))), body...)
+		out := binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE(hdr))
+		out = append(out, hdr...)
+		return append(out, payload...)
+	}
+	out := append([]byte(nil), 0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00)
+	out = append(out, frame(1, appendVarint(nil, 0), nil)...)
+	for name, payload := range entries {
+		var fdata []byte
+		fdata = appendVarint(fdata, 0x0004) // file5HasCRC32
+		fdata = appendVarint(fdata, uint64(len(payload)))
+		fdata = appendVarint(fdata, 0o644)
+		fdata = binary.LittleEndian.AppendUint32(fdata, crc32.ChecksumIEEE(payload))
+		fdata = appendVarint(fdata, 0) // stored
+		fdata = appendVarint(fdata, 1) // Unix
+		fdata = appendVarint(fdata, uint64(len(name)))
+		fdata = append(fdata, name...)
+		out = append(out, frame(2, fdata, payload)...)
+	}
+	return append(out, frame(5, appendVarint(nil, 0), nil)...)
+}
+
+func TestSniffCBR(t *testing.T) {
+	assert.Equal(t, &CBR, OfExtension("cbr"))
+	assert.Equal(t, &CBR, OfString("application/vnd.comicbook-rar"))
+	assert.Equal(t, &CBR, OfString("application/x-cbr"))
+
+	cbrBytes := buildTestRAR5Stored(map[string][]byte{
+		"page1.jpg": []byte("fake-jpeg"),
+		"page2.png": []byte("fake-png"),
+	})
+	assert.Equal(t, &CBR, OfBytesOnly(t.Context(), cbrBytes))
+
+	// Plain RAR with non-comic content falls back to RAR when extension is .rar.
+	plainRAR := buildTestRAR5Stored(map[string][]byte{
+		"readme.html": []byte("<html/>"),
+	})
+	assert.Equal(t, &RAR, OfBytes(t.Context(), plainRAR, nil, []string{"rar"}, Sniffers))
 }
 
 func TestSniffDiViNa(t *testing.T) {
