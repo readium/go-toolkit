@@ -3,6 +3,7 @@ package image
 import (
 	"context"
 	"errors"
+	"math"
 	"path"
 	"strings"
 
@@ -167,7 +168,7 @@ func (p ImageParser) Parse(ctx context.Context, asset asset.PublicationAsset, f 
 			if pageInfo.ImageHeight != nil && *pageInfo.ImageHeight > 0 {
 				link.Height = uint(*pageInfo.ImageHeight)
 			}
-			if pageInfo.ImageSize != nil && *pageInfo.ImageSize > 0 {
+			if pageInfo.ImageSize != nil && *pageInfo.ImageSize > 0 && *pageInfo.ImageSize <= math.MaxInt64 {
 				link.Size = uint(*pageInfo.ImageSize)
 			}
 			if pageInfo.Bookmark != "" {
