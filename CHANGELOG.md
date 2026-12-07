@@ -151,6 +151,8 @@ This is a significant release, centered around two things: adding LCP support, a
     - The new `pub.HTMLGuidedNavigationServiceFactory` (registered as `pub.GuidedNavigationService_Name`, advertised as `~readium/guided-navigation.json{?ref}` in the manifest's `links` when public) only converts (X)HTML documents, including ones that also have a SMIL overlay. No alternates are added to `readingOrder`/`resources` items. It accepts converter options, e.g. `converter.WithTextRefLocators()`
     - Both services cover documents in `resources` as well as the reading order now (previously reading order only); next/prev links only chain reading order items, each service pointing at its own endpoint
     - `epub.MediaOverlayFactory` takes no configuration anymore, and both parsers register both services
+- Change the recognized `rendition:layout` for this format from `scrolled` to `roll` instead as per the [EPUB spec](https://www.w3.org/TR/epub-34/#sec-roll)
+- Add a special check for EPUBs that comply with the nonstandard Japanese webtoon spec that is reasonably widespread (in Japan), and marks them as scrolled as well
 
 ### Added
 
