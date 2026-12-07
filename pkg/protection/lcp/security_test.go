@@ -563,9 +563,7 @@ func TestEncryptRWPRefusesReservedPaths(t *testing.T) {
 	// Links under ~readium/ are taken for links to publication services.
 	m := strings.Replace(testRWPManifest, `"href": "chapter.html"`, `"href": "~readium/chapter.html"`, 1)
 	files := map[string][]byte{"manifest.json": []byte(m)}
-	for name, data := range testRWPFiles {
-		files[name] = data
-	}
+	maps.Copy(files, testRWPFiles)
 	files["~readium/chapter.html"] = files["chapter.html"]
 	delete(files, "chapter.html")
 	err := EncryptRWP(t.Context(), fileAsset(t, zipFiles(t, "reserved.webpub", files)), testKey("x"), io.Discard, Options{})
@@ -1212,9 +1210,7 @@ func TestInjectLicenseRequiresEncryptedResources(t *testing.T) {
 	assert.ErrorContains(t, err, "no resource of the package is declared LCP-encrypted")
 
 	rwp := map[string][]byte{"manifest.json": []byte(testRWPManifest), protection.PathRWPLCPLicense: license.Raw()}
-	for name, data := range testRWPFiles {
-		rwp[name] = data
-	}
+	maps.Copy(rwp, testRWPFiles)
 	assert.ErrorIs(t, inject(zipFiles(t, "clear.webpub", rwp)), ErrNotProtected)
 
 	// So were leftover declarations of resources which aren't encrypted.

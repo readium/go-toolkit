@@ -6,6 +6,8 @@ import (
 	"mime"
 	"strings"
 	"sync"
+
+	"github.com/readium/go-toolkit/pkg/archive"
 )
 
 type Sniffer func(ctx context.Context, context SnifferContext) *MediaType
@@ -394,8 +396,11 @@ var knownExtensionsSet = sync.OnceValue(func() map[string]struct{} {
 // Sniffs a simple Archive-based format, like Comic Book Archive or Zipped Audio Book.
 // Reference: https://wiki.mobileread.com/wiki/CBR_and_CBZ
 func SniffArchive(ctx context.Context, context SnifferContext) *MediaType {
-	if context.HasFileExtension("cbz") || context.HasMediaType("application/vnd.comicbook+zip", "application/x-cbz", "application/x-cbr") {
+	if context.HasFileExtension("cbz") || context.HasMediaType("application/vnd.comicbook+zip", "application/x-cbz") {
 		return &CBZ
+	}
+	if context.HasFileExtension("cbr") || context.HasMediaType("application/vnd.comicbook-rar", "application/x-cbr") {
+		return &CBR
 	}
 	if context.HasFileExtension("zab") {
 		return &ZAB
@@ -403,6 +408,9 @@ func SniffArchive(ctx context.Context, context SnifferContext) *MediaType {
 
 	if kinds, ok := context.archiveKinds(ctx); ok {
 		if kinds.comic {
+			if a, err := context.ContentAsArchive(ctx); err == nil && archive.IsRAR(a) {
+				return &CBR
+			}
 			return &CBZ
 		}
 		if kinds.audio {

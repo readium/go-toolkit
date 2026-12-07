@@ -297,6 +297,17 @@ func (mt MediaType) IsZIP() bool {
 		mt.StructuredSyntaxSuffix() == "+zip"
 }
 
+// Returns whether this media type is structured as a RAR archive.
+func (mt MediaType) IsRAR() bool {
+	return mt.Matches(&RAR, &CBR) ||
+		mt.StructuredSyntaxSuffix() == "+rar"
+}
+
+// Returns whether this media type is structured as a supported archive (ZIP or RAR).
+func (mt MediaType) IsArchive() bool {
+	return mt.IsZIP() || mt.IsRAR()
+}
+
 // Returns whether this media type is structured as a JSON file.
 func (mt MediaType) IsJSON() bool {
 	return mt.Matches(&JSON) || mt.StructuredSyntaxSuffix() == "+json"
@@ -361,7 +372,7 @@ func (mt MediaType) IsFont() bool {
 // from further compression by a general-purpose algorithm.
 func (mt MediaType) IsPrecompressed() bool {
 	// A Photoshop document holds layers often stored uncompressed.
-	return (mt.IsBitmap() && !mt.Matches(&PSD)) || mt.IsAudio() || mt.IsVideo() || mt.IsZIP()
+	return (mt.IsBitmap() && !mt.Matches(&PSD)) || mt.IsAudio() || mt.IsVideo() || mt.IsArchive()
 }
 
 // Returns whether this media type is of a Readium Web Publication Manifest.
@@ -372,7 +383,7 @@ func (mt MediaType) IsRwpm() bool {
 // Returns whether this media type is of a publication file.
 func (mt MediaType) IsPublication() bool {
 	return mt.Matches(
-		&ReadiumAudiobook, &ReadiumAudiobookManifest, &CBZ, &ReadiumDivina, &ReadiumDivinaManifest, &EPUB, &LCPProtectedAudiobook,
+		&ReadiumAudiobook, &ReadiumAudiobookManifest, &CBR, &CBZ, &ReadiumDivina, &ReadiumDivinaManifest, &EPUB, &LCPProtectedAudiobook,
 		&LCPProtectedPDF, &LPF, &PDF, &W3CWPUBManifest, &ReadiumWebpub, &ReadiumWebpubManifest, &ZAB,
 	)
 }

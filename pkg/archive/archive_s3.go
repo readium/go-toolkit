@@ -15,18 +15,14 @@ import (
 )
 
 type S3ArchiveFactory struct {
-	client  *s3.Client
-	config  RemoteArchiveConfig
-	options *ZIPOptions
+	client     *s3.Client
+	config     RemoteArchiveConfig
+	options    *ZIPOptions
+	rarOptions *RAROptions
 }
 
 // Open implements ArchiveFactory
 func (e S3ArchiveFactory) Open(ctx context.Context, location url.URL, password string) (Archive, error) {
-	// Go's built-in zip reader doesn't support passwords.
-	if password != "" {
-		return nil, errors.New("password-protected archives not supported")
-	}
-
 	absLocation, ok := location.(url.AbsoluteURL)
 	if !ok {
 		return nil, errors.New("S3 archive location is not an absolute URL")
@@ -49,9 +45,8 @@ func (e S3ArchiveFactory) Open(ctx context.Context, location url.URL, password s
 		return nil, errors.New("S3 archive's size is unknown")
 	}
 
-	// Setup remote ZIP archive reading
-	rdr := newRemoteZIPAdapter(RemoteArchiveReaderFromS3(e.client, *output, *input), e.config)
-	return openRemoteZIP(ctx, rdr, *output.ContentLength, e.options)
+	// Setup remote archive reading (ZIP or RAR)
+	return openRemoteArchive(ctx, RemoteArchiveReaderFromS3(e.client, *output, *input), e.config, password, e.options, e.rarOptions)
 }
 
 // CanOpen implements SchemeSpecificArchiveFactory
@@ -76,13 +71,26 @@ func NewS3ArchiveFactory(client *s3.Client, config RemoteArchiveConfig) S3Archiv
 	}
 }
 
-// NewS3ArchiveFactoryWithOptions returns a factory of remote S3 ZIP archives
-// opened with the given options.
+// NewS3ArchiveFactoryWithOptions returns a factory of remote S3 archives
+// opened with the given ZIP options.
 func NewS3ArchiveFactoryWithOptions(client *s3.Client, config RemoteArchiveConfig, options ZIPOptions) S3ArchiveFactory {
 	return S3ArchiveFactory{
 		client:  client,
 		config:  config,
 		options: &options,
+	}
+}
+
+// NewS3ArchiveFactoryWithArchiveOptions returns a factory of remote S3 archives
+// opened with format-specific ZIP and RAR options.
+func NewS3ArchiveFactoryWithArchiveOptions(client *s3.Client, config RemoteArchiveConfig, options ArchiveOptions) S3ArchiveFactory {
+	z := options.ZIP
+	r := options.RAR
+	return S3ArchiveFactory{
+		client:     client,
+		config:     config,
+		options:    &z,
+		rarOptions: &r,
 	}
 }
 

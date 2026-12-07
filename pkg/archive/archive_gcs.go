@@ -12,18 +12,14 @@ import (
 )
 
 type GCSArchiveFactory struct {
-	client  *storage.Client
-	config  RemoteArchiveConfig
-	options *ZIPOptions
+	client     *storage.Client
+	config     RemoteArchiveConfig
+	options    *ZIPOptions
+	rarOptions *RAROptions
 }
 
 // Open implements ArchiveFactory
 func (e GCSArchiveFactory) Open(ctx context.Context, location url.URL, password string) (Archive, error) {
-	// Go's built-in zip reader doesn't support passwords.
-	if password != "" {
-		return nil, errors.New("password-protected archives not supported")
-	}
-
 	absLocation, ok := location.(url.AbsoluteURL)
 	if !ok {
 		return nil, errors.New("GCS archive location is not an absolute URL")
@@ -39,9 +35,8 @@ func (e GCSArchiveFactory) Open(ctx context.Context, location url.URL, password 
 		return nil, errors.Wrap(err, "failed to get GCS archive's attributes")
 	}
 
-	// Setup remote ZIP archive reading
-	rdr := newRemoteZIPAdapter(RemoteArchiveReaderFromGCS(handle, attrs), e.config)
-	return openRemoteZIP(ctx, rdr, attrs.Size, e.options)
+	// Setup remote archive reading (ZIP or RAR)
+	return openRemoteArchive(ctx, RemoteArchiveReaderFromGCS(handle, attrs), e.config, password, e.options, e.rarOptions)
 }
 
 // CanOpen implements SchemeSpecificArchiveFactory
@@ -66,13 +61,26 @@ func NewGCSArchiveFactory(client *storage.Client, config RemoteArchiveConfig) GC
 	}
 }
 
-// NewGCSArchiveFactoryWithOptions returns a factory of remote GCS ZIP archives
-// opened with the given options.
+// NewGCSArchiveFactoryWithOptions returns a factory of remote GCS archives
+// opened with the given ZIP options.
 func NewGCSArchiveFactoryWithOptions(client *storage.Client, config RemoteArchiveConfig, options ZIPOptions) GCSArchiveFactory {
 	return GCSArchiveFactory{
 		client:  client,
 		config:  config,
 		options: &options,
+	}
+}
+
+// NewGCSArchiveFactoryWithArchiveOptions returns a factory of remote GCS
+// archives opened with format-specific ZIP and RAR options.
+func NewGCSArchiveFactoryWithArchiveOptions(client *storage.Client, config RemoteArchiveConfig, options ArchiveOptions) GCSArchiveFactory {
+	z := options.ZIP
+	r := options.RAR
+	return GCSArchiveFactory{
+		client:     client,
+		config:     config,
+		options:    &z,
+		rarOptions: &r,
 	}
 }
 

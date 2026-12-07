@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -252,9 +253,7 @@ func walkLinks(ll manifest.LinkList, fn func(manifest.Link)) {
 // or removed when enc is nil.
 func withEncryption(p manifest.Properties, enc *manifest.Encryption) manifest.Properties {
 	out := make(manifest.Properties, len(p)+1)
-	for k, v := range p {
-		out[k] = v
-	}
+	maps.Copy(out, p)
 	if enc == nil {
 		delete(out, "encrypted")
 		if len(out) == 0 {
