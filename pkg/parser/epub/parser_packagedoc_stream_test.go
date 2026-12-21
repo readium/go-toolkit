@@ -1,7 +1,6 @@
 package epub
 
 import (
-	"bytes"
 	"encoding/xml"
 	"math"
 	"os"
@@ -9,30 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/antchfx/xmlquery"
-	"github.com/pkg/errors"
 	"github.com/readium/go-toolkit/pkg/fetcher"
+	"github.com/readium/go-toolkit/pkg/internal/xmlutil"
 	"github.com/readium/go-toolkit/pkg/util/url"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/text/encoding/unicode"
 )
-
-// parsePackageDocumentDOM preserves the complete previous Parser.Parse OPF path,
-// including the distinction between XML resource errors and OPF model errors.
-func parsePackageDocumentDOM(data []byte, path url.URL) (*PackageDocument, error) {
-	document, err := xmlquery.ParseWithOptions(bytes.NewReader(data), xmlquery.ParserOptions{
-		Decoder: &xmlquery.DecoderOptions{Strict: true, Entity: xml.HTMLEntity},
-	})
-	if err != nil {
-		return nil, fetcher.Other(err)
-	}
-	model, err := ParsePackageDocument(document, path)
-	if err != nil {
-		return nil, errors.Wrap(err, "invalid OPF file")
-	}
-	return model, nil
-}
 
 func assertPackageDocumentDataMatchesDOM(t *testing.T, data []byte) {
 	t.Helper()
@@ -173,22 +155,47 @@ func TestPackageDocumentDataMatchesDOM(t *testing.T) {
 func TestPackageDocumentDataEncodedXMLMatchesDOM(t *testing.T) {
 	standard := streamTestPackage(streamTestMetadata, streamTestManifest, streamTestSpine)
 	latin1 := []byte(`<?xml version="1.0" encoding="ISO-8859-1"?>` + strings.Replace(standard, "A book", "Un caf\xe9", 1))
-	utf16 := []byte(`<?xml version="1.0" encoding="UTF-16"?>` + strings.Replace(standard, "A book", "日本語", 1))
-	littleEndian, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().Bytes(utf16)
-	require.NoError(t, err)
-	bigEndian, err := unicode.UTF16(unicode.BigEndian, unicode.UseBOM).NewEncoder().Bytes(utf16)
-	require.NoError(t, err)
 	for _, test := range []struct {
 		name string
 		data []byte
 	}{
 		{"ISO-8859-1", latin1},
-		{"UTF-16LE", littleEndian},
-		{"UTF-16BE", bigEndian},
 		{"unknownEncoding", []byte(`<?xml version="1.0" encoding="unknown-charset"?>` + standard)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertPackageDocumentDataMatchesDOM(t, test.data)
+		})
+	}
+}
+
+func TestPackageDocumentUTF16(t *testing.T) {
+	path := url.MustURLFromString("OPS/package.opf")
+	metadata := strings.Replace(streamTestMetadata, "A book", "日本語 📖", 1)
+	source := streamTestPackage(metadata, streamTestManifest, streamTestSpine)
+	want, err := parsePackageDocumentDOM([]byte(source), path)
+	require.NoError(t, err)
+
+	for _, test := range []struct {
+		name  string
+		order unicode.Endianness
+	}{
+		{"UTF-16LE", unicode.LittleEndian},
+		{"UTF-16BE", unicode.BigEndian},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			enc := unicode.UTF16(test.order, unicode.UseBOM)
+			data, err := enc.NewEncoder().Bytes([]byte(`<?xml version="1.0" encoding="UTF-16"?>` + source))
+			require.NoError(t, err)
+			got, fast := parsePackageDocumentStream(data, path)
+			require.True(t, fast)
+			assert.Equal(t, want, got)
+
+			// A processing instruction forces the DOM fallback.
+			data, err = enc.NewEncoder().Bytes([]byte(`<?xml version="1.0" encoding="utf-16"?><?reader before?>` + source))
+			require.NoError(t, err)
+			got, err = parsePackageDocumentData(data, path)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
 		})
 	}
 }
@@ -229,8 +236,7 @@ func FuzzPackageDocumentDataMatchesDOM(f *testing.F) {
 		}
 		// Bound nesting and element count before entering the reference DOM
 		// parser, whose recursive traversals were not designed as fuzz targets.
-		decoder := xml.NewDecoder(bytes.NewReader(data))
-		decoder.Entity = xml.HTMLEntity
+		decoder := xmlutil.NewDecoder(data)
 		depth, elements := 0, 0
 		for {
 			token, err := decoder.Token()

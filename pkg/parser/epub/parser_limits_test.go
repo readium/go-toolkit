@@ -83,6 +83,20 @@ func TestParserLimitsDocumentSize(t *testing.T) {
 	assert.Empty(t, options)
 }
 
+func TestGetRootFilePathSelectsFirstOPF(t *testing.T) {
+	const container = `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+		<rootfiles>
+			<rootfile full-path="PDF/book.pdf" media-type="application/pdf"/>
+			<rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/>
+			<rootfile full-path="OEBPS/other.opf" media-type="application/oebps-package+xml"/>
+		</rootfiles>
+	</container>`
+	f := zipFetcher(t, map[string][]byte{"META-INF/container.xml": []byte(container)})
+	u, err := GetRootFilePath(t.Context(), f)
+	require.NoError(t, err)
+	assert.Equal(t, "OEBPS/package.opf", u.Path())
+}
+
 func TestGetRootFilePathInvalid(t *testing.T) {
 	// A full-path which isn't a relative URL was reported with the error of
 	// reading container.xml, a nil *fetcher.ResourceError, rather than its

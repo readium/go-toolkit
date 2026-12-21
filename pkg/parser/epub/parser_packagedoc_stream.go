@@ -1,7 +1,6 @@
 package epub
 
 import (
-	"bytes"
 	"encoding/xml"
 	"io"
 	"maps"
@@ -10,6 +9,7 @@ import (
 	"github.com/antchfx/xmlquery"
 	"github.com/pkg/errors"
 	"github.com/readium/go-toolkit/pkg/fetcher"
+	"github.com/readium/go-toolkit/pkg/internal/xmlutil"
 	"github.com/readium/go-toolkit/pkg/util/url"
 )
 
@@ -20,9 +20,11 @@ func parsePackageDocumentData(data []byte, filePath url.URL) (*PackageDocument, 
 	if document, ok := parsePackageDocumentStream(data, filePath); ok {
 		return document, nil
 	}
-	document, err := xmlquery.ParseWithOptions(bytes.NewReader(data), xmlquery.ParserOptions{
-		Decoder: &xmlquery.DecoderOptions{Strict: true, Entity: xml.HTMLEntity},
-	})
+	return parsePackageDocumentDOM(data, filePath)
+}
+
+func parsePackageDocumentDOM(data []byte, filePath url.URL) (*PackageDocument, error) {
+	document, err := xmlutil.Parse(data, nil)
 	if err != nil {
 		return nil, fetcher.Other(err)
 	}
@@ -58,10 +60,7 @@ func opfXMLNode(start xml.StartElement, prefixes map[string]opfXMLPrefix, attrs 
 }
 
 func parsePackageDocumentStream(data []byte, filePath url.URL) (*PackageDocument, bool) {
-	decoder := xml.NewDecoder(bytes.NewReader(data))
-	decoder.Strict = true
-	decoder.Entity = xml.HTMLEntity
-	// Keep CharsetReader nil, as in ReadResourceAsXML's DecoderOptions.
+	decoder := xmlutil.NewDecoder(data)
 
 	document := &xmlquery.Node{Type: xmlquery.DocumentNode}
 	var root, metadataParent *xmlquery.Node

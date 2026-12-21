@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 	"github.com/antchfx/xmlquery"
 	"github.com/readium/go-toolkit/pkg/archive"
 	"github.com/readium/go-toolkit/pkg/internal/extensions"
+	"github.com/readium/go-toolkit/pkg/internal/xmlutil"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/util/url"
 	"golang.org/x/net/html/charset"
@@ -330,14 +330,7 @@ func ReadResourceAsXMLUpTo(ctx context.Context, r Resource, limit int64) (*xmlqu
 }
 
 func parseXML(bin []byte) (*xmlquery.Node, *ResourceError) {
-	node, err := xmlquery.ParseWithOptions(bytes.NewReader(bin), xmlquery.ParserOptions{
-		Decoder: &xmlquery.DecoderOptions{
-			Strict: true,
-			Entity: xml.HTMLEntity,
-			// xmlquery copies this field over its parser default, so nil rejects every non-UTF-8 declaration: https://github.com/antchfx/xmlquery/blob/v1.5.1/options.go#L29-L34
-			CharsetReader: charset.NewReaderLabel,
-		},
-	})
+	node, err := xmlutil.Parse(bin, charset.NewReaderLabel)
 	if err != nil {
 		return nil, Other(err)
 	}

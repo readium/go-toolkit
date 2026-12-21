@@ -343,9 +343,8 @@ func readEPUB(ctx context.Context, a asset.PublicationAsset, f fetcher.Fetcher, 
 	if builder == nil {
 		return nil, errors.New("lcp: asset is not an EPUB")
 	}
-	// Every package document is exempt from encryption: the first rootfile,
-	// whatever its media type, and those of the other renditions. Their
-	// paths are cleaned as entry names are, so that e.g.
+	// Every rendition's package document is exempt from encryption.
+	// Paths are cleaned as entry names are, so that e.g.
 	// "./OEBPS/content.opf" is exempt as the entry it names.
 	opfPath, err := epubparser.GetRootFilePath(ctx, f)
 	if err != nil {
