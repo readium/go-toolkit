@@ -41,7 +41,7 @@ func RepackageEPUB(ctx context.Context, contentKey lcp.ContentKey, inputPath, ou
 	}
 	input := asset.FileWithMediaType(u, &mediatype.EPUB)
 	return writeEncryptedFile(outputPath, func(dst *os.File) error {
-		return lcp.EncryptEPUB(ctx, input, []byte{}, dst, lcp.Options{})
+		return lcp.EncryptEPUB(ctx, input, contentKey, dst, lcp.Options{})
 	})
 }
 
