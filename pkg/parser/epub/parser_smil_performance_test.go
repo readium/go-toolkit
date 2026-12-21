@@ -37,25 +37,17 @@ func TestSMILMixedNamespaceSelectionAndOrder(t *testing.T) {
 	require.NoError(t, err)
 	result, err := ParseSMILDocument(document, url.MustURLFromString("OPS/overlay.smil"))
 	require.NoError(t, err)
-	require.Len(t, result.Guided, 6)
-
-	// The pinned XPath union selected each namespace/name branch in order,
-	// keeping sibling order within a branch. Preserve that existing behavior.
-	var refs []string
-	for _, object := range result.Guided {
-		refs = append(refs, object.TextRef.String())
-	}
-	assert.Equal(t, []string{
-		"OPS/first.xhtml", "OPS/second.xhtml", "OPS/sequence.xhtml",
-		"OPS/old-first.xhtml", "OPS/old-second.xhtml", "OPS/old-sequence.xhtml",
-	}, refs)
-	assert.Nil(t, result.Guided[0].AudioRef)
-	assert.NotNil(t, result.Guided[2].Children)
-	assert.Empty(t, result.Guided[2].Children)
-	assert.Equal(t, "OPS/first.mp3", result.Guided[3].AudioRef.String())
+	require.Equal(t, []string{
+		"OPS/old-sequence.xhtml", "OPS/sequence.xhtml", "OPS/old-first.xhtml",
+		"OPS/first.xhtml", "OPS/old-second.xhtml", "OPS/second.xhtml",
+	}, smilTextRefs(result.Guided))
+	require.Len(t, result.Guided[0].Children, 1)
+	assert.Equal(t, "OPS/old-child.xhtml", result.Guided[0].Children[0].TextRef.String())
+	assert.NotNil(t, result.Guided[1].Children)
+	assert.Empty(t, result.Guided[1].Children)
+	assert.Equal(t, "OPS/first.mp3", result.Guided[2].AudioRef.String())
+	assert.Nil(t, result.Guided[3].AudioRef)
 	assert.Equal(t, "OPS/second.mp3", result.Guided[4].AudioRef.String())
-	require.Len(t, result.Guided[5].Children, 1)
-	assert.Equal(t, "OPS/old-child.xhtml", result.Guided[5].Children[0].TextRef.String())
 }
 
 func TestSMILRequiredElements(t *testing.T) {

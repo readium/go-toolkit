@@ -39,6 +39,38 @@ func TestSMILW3Examples(t *testing.T) {
 	}
 }
 
+func smilTextRefs(objects []guidednavigation.GuidedNavigationObject) []string {
+	refs := make([]string, len(objects))
+	for i, object := range objects {
+		refs[i] = object.TextRef.String()
+	}
+	return refs
+}
+
+func TestSMILDocumentOrder(t *testing.T) {
+	t.Run("table between paragraphs in body", func(t *testing.T) {
+		doc, err := loadSmil(t.Context(), "w3-10")
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"OEBPS/c01.xhtml#para1", "OEBPS/c01.xhtml#t1", "OEBPS/c01.xhtml#para2",
+		}, smilTextRefs(doc.Guided))
+	})
+
+	t.Run("figure between sentences in sequence", func(t *testing.T) {
+		doc, err := loadSmil(t.Context(), "w3-3")
+		require.NoError(t, err)
+		require.Len(t, doc.Guided, 1)
+		assert.Equal(t, []string{
+			"OEBPS/chapter1.xhtml#section1_title",
+			"OEBPS/chapter1.xhtml#text1",
+			"OEBPS/chapter1.xhtml#text2",
+			"OEBPS/chapter1.xhtml#figure",
+			"OEBPS/chapter1.xhtml#text3",
+			"OEBPS/chapter1.xhtml#text4",
+		}, smilTextRefs(doc.Guided[0].Children))
+	})
+}
+
 func TestSMILClipBoundaries(t *testing.T) {
 	doc, err := loadSmil(t.Context(), "audio-clip")
 	require.NoError(t, err)

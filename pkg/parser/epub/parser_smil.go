@@ -10,9 +10,7 @@ import (
 	"github.com/readium/go-toolkit/pkg/util/url"
 )
 
-// The previous XPath unions select the SMIL namespace before SMIL 2, even
-// when a SMIL 2 sibling appears earlier in the document. Keep that precedence
-// while avoiding the XPath union's costly node hashing and deduplication.
+// For a single element such as body, text or audio, prefer SMIL over SMIL 2.
 func firstSMILChild(parent *xmlquery.Node, name string) *xmlquery.Node {
 	if child := firstNavigationChild(parent, NamespaceSMIL, name); child != nil {
 		return child
@@ -42,35 +40,34 @@ func ParseSMILDocument(document *xmlquery.Node, filePath url.URL) (*guidednaviga
 	}, nil
 }
 
+func isSMILSequenceChild(child *xmlquery.Node) bool {
+	return child.Type == xmlquery.ElementNode &&
+		(child.Data == "par" || child.Data == "seq") &&
+		(child.NamespaceURI == NamespaceSMIL || child.NamespaceURI == NamespaceSMIL2)
+}
+
 func ParseSMILSeq(seq *xmlquery.Node, filePath url.URL) ([]guidednavigation.GuidedNavigationObject, error) {
 	childCount := 0
 	for child := seq.FirstChild; child != nil; child = child.NextSibling {
-		if child.Data == "par" || child.Data == "seq" {
-			if matchesNavigationElement(child, NamespaceSMIL, child.Data) ||
-				matchesNavigationElement(child, NamespaceSMIL2, child.Data) {
-				childCount++
-			}
+		if isSMILSequenceChild(child) {
+			childCount++
 		}
 	}
 	if childCount == 0 && seq.Data == "body" {
 		return nil, errors.New("SMIL body is empty")
 	}
+
+	// Playback follows document order across both element types and namespaces.
 	objects := make([]guidednavigation.GuidedNavigationObject, 0, childCount)
-	// Match the original union's branch order: SMIL par, SMIL seq, SMIL 2
-	// par, then SMIL 2 seq. Within each branch, retain sibling order.
-	for _, namespace := range [...]string{NamespaceSMIL, NamespaceSMIL2} {
-		for _, name := range [...]string{"par", "seq"} {
-			for child := seq.FirstChild; child != nil; child = child.NextSibling {
-				if !matchesNavigationElement(child, namespace, name) {
-					continue
-				}
-				o, err := parseSMILSequenceChild(child, filePath)
-				if err != nil {
-					return nil, err
-				}
-				objects = append(objects, *o)
-			}
+	for child := seq.FirstChild; child != nil; child = child.NextSibling {
+		if !isSMILSequenceChild(child) {
+			continue
 		}
+		o, err := parseSMILSequenceChild(child, filePath)
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, *o)
 	}
 	return objects, nil
 }
