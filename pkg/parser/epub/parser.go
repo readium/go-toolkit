@@ -23,17 +23,62 @@ import (
 // the size of legitimate ones.
 const MaxDocumentSize = extensions.MaxDocumentSize
 
+type DivinaSniffingLevel uint8
+
+const (
+	DivinaSniffingLevelNone  DivinaSniffingLevel = iota // Don't try and detect DiViNa (comic) publications
+	DivinaSniffingLevelLight                            // Detect DiViNa publications using only metadata from the package document
+	DivinaSniffingLevelHeavy                            // Detect DiViNa publications using the package document, and find each `readingOrder` item's image by parsing the spine documents
+)
+
 type Parser struct {
 	reflowablePositionsStrategy ReflowableStrategy
+	divinaSniffingLevel         DivinaSniffingLevel
 }
 
-func NewParser(strategy ReflowableStrategy) Parser {
-	if strategy == nil {
-		strategy = RecommendedReflowableStrategy
+// Option configures a [Parser].
+type Option func(*Parser)
+
+// WithReflowablePositionsStrategy sets the strategy used to calculate the
+// number of positions in reflowable resources. A nil strategy is ignored and
+// keeps [RecommendedReflowableStrategy].
+func WithReflowablePositionsStrategy(strategy ReflowableStrategy) Option {
+	return func(p *Parser) {
+		if strategy != nil {
+			p.reflowablePositionsStrategy = strategy
+		}
 	}
-	return Parser{
-		reflowablePositionsStrategy: strategy,
+}
+
+// WithDivinaSniffingLevel sets the level of DiViNa (comic) detection to use.
+// The default is [DivinaSniffingLevelLight], meaning EPUBs that are easy to
+// detect and convert as a DiViNa will be handled, but more complex EPUBs that
+// require parsing the spine documents to find their images will be treated as
+// a regular EPUB. Leave this at the default if you're streaming EPUBs remotely,
+// otherwise parsing will be very slow as spine documents are fetched and parsed
+// to find images before the manifest can be built.
+//
+// A comic is converted only when every page of its reading order can be: its
+// manifest then conforms to the Divina profile instead of the EPUB one, with
+// the image of each page in the reading order, and the page's document as an
+// alternate of the image.
+func WithDivinaSniffingLevel(level DivinaSniffingLevel) Option {
+	return func(p *Parser) {
+		p.divinaSniffingLevel = level
 	}
+}
+
+func NewParser(opts ...Option) Parser {
+	p := Parser{
+		reflowablePositionsStrategy: RecommendedReflowableStrategy,
+		divinaSniffingLevel:         DivinaSniffingLevelLight,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&p)
+		}
+	}
+	return p
 }
 
 // Parse implements PublicationParser
@@ -48,8 +93,6 @@ func (p Parser) Parse(ctx context.Context, asset asset.PublicationAsset, f fetch
 	if err != nil {
 		return nil, err
 	}
-
-	// Detect DRM
 
 	opfRes := f.Get(ctx, manifest.Link{Href: manifest.NewHREF(opfPath)})
 	opfData, errx := fetcher.ReadResourceUpTo(ctx, opfRes, MaxDocumentSize)
@@ -88,7 +131,7 @@ func (p Parser) Parse(ctx context.Context, asset asset.PublicationAsset, f fetch
 		return nil, errors.Wrap(err, "failed reading the display options")
 	}
 
-	manifest := PublicationFactory{
+	finalManifest := PublicationFactory{
 		FallbackTitle:   fallbackTitle,
 		PackageDocument: *packageDocument,
 		NavigationData:  navigationData,
@@ -97,12 +140,22 @@ func (p Parser) Parse(ctx context.Context, asset asset.PublicationAsset, f fetch
 	}.Create()
 
 	ffetcher := f
-	if manifest.Metadata.Identifier != "" {
-		ffetcher = fetcher.NewTransformingFetcher(f, NewDeobfuscator(manifest.Metadata.Identifier).Transform)
+	if finalManifest.Metadata.Identifier != "" {
+		ffetcher = fetcher.NewTransformingFetcher(f, NewDeobfuscator(finalManifest.Metadata.Identifier).Transform)
+	}
+
+	// Non-standard comic enhancements
+	ffetcher, isDivina, err := adjustManifestForComics(ctx, ffetcher, packageDocument, &finalManifest, p.divinaSniffingLevel)
+	if err != nil {
+		return nil, err
+	}
+	positionsFactory := PositionsServiceFactory(p.reflowablePositionsStrategy)
+	if isDivina {
+		positionsFactory = pub.PerResourcePositionsServiceFactory(mediatype.MustNewOfString("image/*"))
 	}
 
 	builder := pub.NewServicesBuilder(map[pub.ServiceName]pub.ServiceFactory{
-		pub.PositionsService_Name: PositionsServiceFactory(p.reflowablePositionsStrategy),
+		pub.PositionsService_Name: positionsFactory,
 		// The guided navigation service replaces the content service
 		// pub.ContentService_Name: pub.DefaultContentServiceFactory([]iterator.ResourceContentIteratorFactory{
 		// 	iterator.HTMLFactory(),
@@ -110,7 +163,7 @@ func (p Parser) Parse(ctx context.Context, asset asset.PublicationAsset, f fetch
 		pub.GuidedNavigationService_Name: pub.HTMLGuidedNavigationServiceFactory(),
 		pub.MediaOverlayService_Name:     MediaOverlayFactory(),
 	})
-	return pub.NewBuilder(manifest, ffetcher, builder), nil
+	return pub.NewBuilder(finalManifest, ffetcher, builder), nil
 }
 
 // parseEncryptionData parses META-INF/encryption.xml when present and stamps

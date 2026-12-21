@@ -32,6 +32,16 @@ func openProtectionFixture(t *testing.T, file string) *fetcher.ArchiveFetcher {
 	return f
 }
 
+func TestNewParser(t *testing.T) {
+	assert.Equal(t, RecommendedReflowableStrategy, NewParser().reflowablePositionsStrategy)
+	assert.Equal(t, RecommendedReflowableStrategy, NewParser(nil).reflowablePositionsStrategy)
+	assert.Equal(t, RecommendedReflowableStrategy, NewParser(WithReflowablePositionsStrategy(nil)).reflowablePositionsStrategy)
+
+	custom := ArchiveEntryLength{PageLength: 2048}
+	assert.Equal(t, custom, NewParser(WithReflowablePositionsStrategy(custom)).reflowablePositionsStrategy)
+	assert.Equal(t, custom, NewParser(WithReflowablePositionsStrategy(custom), WithReflowablePositionsStrategy(nil)).reflowablePositionsStrategy)
+}
+
 // TestParserEndToEnd exercises [Parser.Parse] against every DRM fixture in
 // pkg/protection/testdata, asserting the parse succeeds and surfaces the
 // expected publication metadata. expectedScheme is the manifest.Encryption
@@ -56,7 +66,7 @@ func TestParserEndToEnd(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := openProtectionFixture(t, tt.file)
-			builder, err := NewParser(nil).Parse(t.Context(), fakeEPUBAsset{name: tt.file}, f)
+			builder, err := NewParser().Parse(t.Context(), fakeEPUBAsset{name: tt.file}, f)
 			require.NoError(t, err)
 			require.NotNil(t, builder)
 

@@ -46,7 +46,7 @@ func TestParserLimitsDocumentSize(t *testing.T) {
 	_, err := GetRootFilePath(t.Context(), zipFetcher(t, map[string][]byte{"META-INF/container.xml": oversizedXML}))
 	assert.ErrorIs(t, err, fetcher.ErrResourceTooLarge, "container")
 
-	_, err = NewParser(nil).Parse(t.Context(), fakeEPUBAsset{name: "test"}, zipFetcher(t, map[string][]byte{
+	_, err = NewParser().Parse(t.Context(), fakeEPUBAsset{name: "test"}, zipFetcher(t, map[string][]byte{
 		"META-INF/container.xml": []byte(containerXML),
 		"OEBPS/content.opf":      oversizedXML,
 	}))

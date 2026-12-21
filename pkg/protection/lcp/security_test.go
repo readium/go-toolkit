@@ -2297,7 +2297,7 @@ func TestStreamerMergesEquivalentHrefs(t *testing.T) {
 		unbounded := regexp.MustCompile(`(?s)<EncryptionProperties.*</EncryptionProperties>`).ReplaceAllString(entry, "")
 		return strings.Replace(doc, entry, bounded+unbounded, 1)
 	})
-	builder, err := epubparser.NewParser(nil).Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
+	builder, err := epubparser.NewParser().Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
 	require.NoError(t, err)
 	link := builder.Manifest.LinkWithHref(manifest.MustNewHREFFromString(href, false).Resolve(nil, nil))
 	require.NotNil(t, link)
@@ -2489,7 +2489,7 @@ func TestRemoteEPUBDeclarationsStayRemote(t *testing.T) {
 		path := writeTemp(t, "licensed.epub", licensed.Bytes())
 
 		cover := manifest.MustNewHREFFromString("OEBPS/images/cover.jpg", false)
-		builder, err := epubparser.NewParser(nil).Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
+		builder, err := epubparser.NewParser().Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
 		require.NoError(t, err)
 		link := builder.Manifest.LinkWithHref(cover.Resolve(nil, nil))
 		require.NotNil(t, link)
@@ -2832,7 +2832,7 @@ func TestRemoteEncryptionKeysAreDistinct(t *testing.T) {
 	remote := `<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="` + protection.AlgorithmIDPFObfuscation + `"/><CipherData><CipherReference URI="file:font.otf"/></CipherData></EncryptedData></encryption>`
 	files[protection.PathEPUBEncryption] = []byte(strings.Replace(string(files[protection.PathEPUBEncryption]), "</encryption>", remote, 1))
 	path := zipFiles(t, "local-font.epub", files)
-	builder, err := epubparser.NewParser(nil).Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
+	builder, err := epubparser.NewParser().Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
 	require.NoError(t, err)
 	local := builder.Manifest.LinkWithHref(url.MustURLFromString("./file:font.otf"))
 	require.NotNil(t, local)

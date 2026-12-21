@@ -22,7 +22,7 @@ func BenchmarkParser(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.Run(filepath.ToSlash(name), func(b *testing.B) {
-			p := NewParser(nil)
+			p := NewParser()
 			a := fakeEPUBAsset{name: filepath.Base(path)}
 			ctx := b.Context()
 			b.ReportAllocs()
