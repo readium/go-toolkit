@@ -89,6 +89,46 @@ func TestReadResourceAsStringLegacyEncodings(t *testing.T) {
 	}
 }
 
+func TestReadResourceAsXMLUTF16(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		order  unicode.Endianness
+		prefix string
+	}{
+		{"littleEndian", unicode.LittleEndian, `<?xml version="1.0" encoding="UTF-16"?>`},
+		{"bigEndian", unicode.BigEndian, `<?xml version="1.0" encoding="UTF-16BE"?>`},
+		{"noDeclaration", unicode.BigEndian, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data, err := unicode.UTF16(test.order, unicode.UseBOM).NewEncoder().Bytes([]byte(test.prefix + "<doc>café 📖</doc>"))
+			require.NoError(t, err)
+			res := &BytesResource{_bytes: data}
+			doc, rerr := ReadResourceAsXML(t.Context(), res)
+			require.Nil(t, rerr)
+			assert.Equal(t, "café 📖", doc.SelectElement("doc").InnerText())
+			doc, rerr = ReadResourceAsXMLUpTo(t.Context(), res, int64(len(data)))
+			require.Nil(t, rerr)
+			assert.Equal(t, "café 📖", doc.SelectElement("doc").InnerText())
+		})
+	}
+}
+
+func TestReadResourceAsXMLConflictingByteOrder(t *testing.T) {
+	data, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().Bytes(
+		[]byte(`<?xml version="1.0" encoding="UTF-16BE"?><doc/>`))
+	require.NoError(t, err)
+	_, rerr := ReadResourceAsXML(t.Context(), &BytesResource{_bytes: data})
+	require.NotNil(t, rerr)
+	assert.ErrorContains(t, rerr, "conflicts with UTF-16LE")
+}
+
+func TestReadResourceAsXMLLegacyEncoding(t *testing.T) {
+	data := []byte(`<?xml version="1.0" encoding="ISO-8859-1"?>` + "<doc>caf\xe9</doc>")
+	doc, rerr := ReadResourceAsXML(t.Context(), &BytesResource{_bytes: data})
+	require.Nil(t, rerr)
+	assert.Equal(t, "café", doc.SelectElement("doc").InnerText())
+}
+
 func TestReadResourceAsStringFailure(t *testing.T) {
 	wantErr := NotFound(errors.New("missing chapter"))
 	got, gotErr := ReadResourceAsString(t.Context(), NewFailureResource(manifest.Link{}, wantErr))

@@ -41,31 +41,38 @@ func mustCompileNS(expr string) *xpath.Expr {
 	return e
 }
 
+func isOPFRootfile(n *xmlquery.Node) bool {
+	mt := mediatype.MaybeNewOfString(n.SelectAttr("media-type"))
+	return mt != nil && mt.Equal(&mediatype.OPF)
+}
+
+// GetRootFilePath returns the path of the first OPF package document in container.xml.
 func GetRootFilePath(ctx context.Context, fetcher fetcher.Fetcher) (url.URL, error) {
 	xml, err := readXML(ctx, fetcher, manifest.MustNewHREFFromString("META-INF/container.xml", false))
 	if err != nil {
 		return nil, errors.Wrap(err, "failed loading container.xml")
 	}
-	n := xmlquery.QuerySelector(xml, xpRootfile)
-	if n == nil {
-		return nil, errors.New("rootfile not found in container")
+	for _, n := range xmlquery.QuerySelectorAll(xml, xpRootfile) {
+		if !isOPFRootfile(n) {
+			continue
+		}
+		p := n.SelectAttr("full-path")
+		if p == "" {
+			return nil, errors.New("no full-path in rootfile")
+		}
+		u, err := url.FromEPUBHref(p)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed parsing rootfile full-path")
+		}
+		return u, nil
 	}
-	p := n.SelectAttr("full-path")
-	if p == "" {
-		return nil, errors.New("no full-path in rootfile")
-	}
-	u, merr := url.FromEPUBHref(p)
-	if merr != nil {
-		return nil, errors.Wrap(merr, "failed parsing rootfile full-path")
-	}
-
-	return u, nil
+	return nil, errors.New("rootfile not found in container")
 }
 
 // GetPackageDocumentPaths returns the paths of the package documents of the
 // container, one per rendition: the rootfiles of META-INF/container.xml whose
 // media type is the one of package documents, in their order.
-// [GetRootFilePath] returns the first rootfile, the default rendition's.
+// [GetRootFilePath] returns the first of these paths.
 func GetPackageDocumentPaths(ctx context.Context, fetcher fetcher.Fetcher) ([]url.URL, error) {
 	xml, rerr := readXML(ctx, fetcher, manifest.MustNewHREFFromString("META-INF/container.xml", false))
 	if rerr != nil {
@@ -73,7 +80,7 @@ func GetPackageDocumentPaths(ctx context.Context, fetcher fetcher.Fetcher) ([]ur
 	}
 	var paths []url.URL
 	for _, n := range xmlquery.QuerySelectorAll(xml, xpRootfile) {
-		if mt := mediatype.MaybeNewOfString(n.SelectAttr("media-type")); mt == nil || !mt.Equal(&mediatype.OPF) {
+		if !isOPFRootfile(n) {
 			continue
 		}
 		u, err := url.FromEPUBHref(n.SelectAttr("full-path"))
