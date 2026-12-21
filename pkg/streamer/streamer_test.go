@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/png"
 	"os"
@@ -157,4 +159,68 @@ func TestStreamerClosesOnFailureAndPanicAndSentinels(t *testing.T) {
 
 	// Ensure imageparser.ErrNoBitmap sentinel is reachable through Streamer.Open
 	_ = imageparser.ErrNoBitmap
+}
+
+func TestStreamerOpensCBR(t *testing.T) {
+	var pngBuf bytes.Buffer
+	require.NoError(t, png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	imgBytes := pngBuf.Bytes()
+
+	appendVarint := func(b []byte, v uint64) []byte {
+		var tmp [binary.MaxVarintLen64]byte
+		n := binary.PutUvarint(tmp[:], v)
+		return append(b, tmp[:n]...)
+	}
+	frame := func(htype uint64, data, payload []byte) []byte {
+		var body []byte
+		body = appendVarint(body, htype)
+		var flags uint64
+		if len(payload) > 0 {
+			flags = 0x0002
+		}
+		body = appendVarint(body, flags)
+		if len(payload) > 0 {
+			body = appendVarint(body, uint64(len(payload)))
+		}
+		body = append(body, data...)
+		hdr := append(appendVarint(nil, uint64(len(body))), body...)
+		out := binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE(hdr))
+		out = append(out, hdr...)
+		return append(out, payload...)
+	}
+
+	rarBytes := append([]byte(nil), 0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00)
+	rarBytes = append(rarBytes, frame(1, appendVarint(nil, 0), nil)...)
+	name := "page1.png"
+	var fdata []byte
+	fdata = appendVarint(fdata, 0x0004)
+	fdata = appendVarint(fdata, uint64(len(imgBytes)))
+	fdata = appendVarint(fdata, 0o644)
+	fdata = binary.LittleEndian.AppendUint32(fdata, crc32.ChecksumIEEE(imgBytes))
+	fdata = appendVarint(fdata, 0) // stored
+	fdata = appendVarint(fdata, 1) // Unix
+	fdata = appendVarint(fdata, uint64(len(name)))
+	fdata = append(fdata, name...)
+	rarBytes = append(rarBytes, frame(2, fdata, imgBytes)...)
+	rarBytes = append(rarBytes, frame(5, appendVarint(nil, 0), nil)...)
+
+	for _, filename := range []string{"comic.cbr", "comic.unknown"} {
+		t.Run(filename, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), filename)
+			require.NoError(t, os.WriteFile(p, rarBytes, 0o600))
+			u, err := url.FromFilepath(p)
+			require.NoError(t, err)
+
+			publication, err := New(Config{}).Open(t.Context(), asset.File(u), "")
+			require.NoError(t, err)
+			defer publication.Close()
+
+			require.Len(t, publication.Manifest.ReadingOrder, 1)
+			res := publication.Get(t.Context(), publication.Manifest.ReadingOrder[0])
+			defer res.Close()
+			got, rerr := res.Read(t.Context(), 0, 0)
+			require.Nil(t, rerr)
+			assert.Equal(t, imgBytes, got)
+		})
+	}
 }

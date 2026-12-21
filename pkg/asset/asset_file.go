@@ -20,6 +20,11 @@ var zipSignatures = []string{
 	"PK\x07\x08",
 }
 
+var rarSignatures = []string{
+	"Rar!\x1a\x07\x01\x00",
+	"Rar!\x1a\x07\x00",
+}
+
 // Represents a publication stored as a file on the local file system.
 type FileAsset struct {
 	uri                url.URL
@@ -97,18 +102,18 @@ func (a *FileAsset) useArchiveFactory(factory archive.ArchiveFactory) {
 	}
 }
 
-func (a *FileAsset) meantAsZIP(path string) bool {
+func (a *FileAsset) meantAsArchive(path string) bool {
 	if a.knownMediaType != nil {
-		return a.knownMediaType.IsZIP()
+		return a.knownMediaType.IsArchive()
 	}
-	if a.mediatype != nil && a.mediatype.IsZIP() {
+	if a.mediatype != nil && a.mediatype.IsArchive() {
 		return true
 	}
 	var exts []string
 	if ext := filepath.Ext(path); ext != "" {
 		exts = []string{ext[1:]}
 	}
-	if mt := mediatype.Of([]string{a.mediaTypeHint}, exts, mediatype.Sniffers); mt != nil && mt.IsZIP() {
+	if mt := mediatype.Of([]string{a.mediaTypeHint}, exts, mediatype.Sniffers); mt != nil && mt.IsArchive() {
 		return true
 	}
 	f, err := os.Open(path)
@@ -116,11 +121,20 @@ func (a *FileAsset) meantAsZIP(path string) bool {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	var start [4]byte
-	if _, err := io.ReadFull(f, start[:]); err != nil {
+	var start [8]byte
+	n, err := io.ReadFull(f, start[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return false
 	}
-	return slices.Contains(zipSignatures, string(start[:]))
+	if n >= 4 && slices.Contains(zipSignatures, string(start[:4])) {
+		return true
+	}
+	for _, sig := range rarSignatures {
+		if n >= len(sig) && string(start[:len(sig)]) == sig {
+			return true
+		}
+	}
+	return false
 }
 
 // Location implements RelativePublicationAsset
@@ -180,7 +194,7 @@ func (a *FileAsset) CreateFetcher(ctx context.Context, dependencies Dependencies
 		if err == nil {
 			return af, nil
 		}
-		if a.meantAsZIP(rfp) {
+		if a.meantAsArchive(rfp) {
 			return nil, err
 		}
 

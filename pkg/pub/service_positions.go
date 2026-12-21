@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/readium/go-toolkit/pkg/fetcher"
-	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
 	"github.com/readium/go-toolkit/pkg/util/url"
@@ -100,8 +99,8 @@ func (s PerResourcePositionsService) PositionsByReadingOrder(ctx context.Context
 			MediaType: *typ,
 			Title:     v.Title,
 			Locations: manifest.Locations{
-				Position:         extensions.Pointer(uint(i) + 1),
-				TotalProgression: extensions.Pointer(float64(i) / float64(pageCount)),
+				Position:         new(uint(i) + 1),
+				TotalProgression: new(float64(i) / float64(pageCount)),
 			},
 		}}
 	}

@@ -24,6 +24,8 @@ var genericHTTPContentTypes = map[string]struct{}{
 	"binary/octet-stream":          {},
 	"application/x-zip-compressed": {},
 	"application/x-zip":            {},
+	"application/x-rar-compressed": {},
+	"application/x-rar":            {},
 	"application/force-download":   {},
 	"application/download":         {},
 	"application/x-download":       {},
@@ -143,7 +145,7 @@ func tellsNothing(mt *mediatype.MediaType) bool {
 	if mt == nil {
 		return true
 	}
-	if mt.Matches(&mediatype.Binary, &mediatype.ZIP, &mediatype.JSON, &mediatype.Text, &mediatype.XML) {
+	if mt.Matches(&mediatype.Binary, &mediatype.ZIP, &mediatype.RAR, &mediatype.JSON, &mediatype.Text, &mediatype.XML) {
 		return true
 	}
 	_, generic := genericHTTPContentTypes[strings.ToLower(mt.Type+"/"+mt.SubType)]
@@ -156,6 +158,10 @@ func isZIPBytes(b []byte) bool {
 	}
 	sig := string(b[:4])
 	return sig == "PK\x03\x04" || sig == "PK\x05\x06"
+}
+
+func isRARBytes(b []byte) bool {
+	return bytes.HasPrefix(b, []byte("Rar!\x1a\x07\x01\x00")) || bytes.HasPrefix(b, []byte("Rar!\x1a\x07\x00"))
 }
 
 func (a *HTTPAsset) sniff(ctx context.Context, mediaTypes, exts []string) *mediatype.MediaType {
@@ -183,6 +189,14 @@ func (a *HTTPAsset) sniff(ctx context.Context, mediaTypes, exts []string) *media
 			}
 		}
 		return &mediatype.ZIP
+	}
+	if isRARBytes(a.start) {
+		if a.startComplete {
+			if mt := mediatype.OfBytes(ctx, a.start, mediaTypes, exts, mediatype.Sniffers); mt != nil {
+				return mt
+			}
+		}
+		return &mediatype.RAR
 	}
 	if a.manifest != nil {
 		return mediatype.OfBytes(ctx, a.manifest, mediaTypes, exts, mediatype.Sniffers)
@@ -243,7 +257,7 @@ func (a *HTTPAsset) CreateFetcher(ctx context.Context, dependencies Dependencies
 	// couldn't distinguish between a directory listing and a file. So no "/" is always a file.
 	isDir := strings.HasSuffix(a.url.Path(), "/")
 
-	if isDir || !a.MediaType(ctx).IsZIP() {
+	if isDir || !a.MediaType(ctx).IsArchive() {
 		base := ""
 		if !isDir {
 			if err := a.probe(ctx); err != nil {
@@ -270,7 +284,7 @@ func (a *HTTPAsset) CreateFetcher(ctx context.Context, dependencies Dependencies
 		if err != nil {
 			return nil, err
 		}
-		if a.knownMediaType == nil && (a.mediatype == nil || a.mediatype.Equal(&mediatype.ZIP)) {
+		if a.knownMediaType == nil && (a.mediatype == nil || a.mediatype.Equal(&mediatype.ZIP) || a.mediatype.Equal(&mediatype.RAR)) {
 			if sniffed := mediatype.OfArchive(ctx, arc, mediatype.Sniffers); sniffed != nil {
 				a.mediatype = sniffed
 			}

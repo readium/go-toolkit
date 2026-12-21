@@ -415,10 +415,8 @@ func (l *License) parsedCopy() (*License, error) {
 // Link returns the first link of the license with the given relation, or nil.
 func (l *License) Link(rel string) *LicenseLink {
 	for i, link := range l.Links {
-		for _, r := range link.Rels {
-			if r == rel {
-				return &l.Links[i]
-			}
+		if slices.Contains(link.Rels, rel) {
+			return &l.Links[i]
 		}
 	}
 	return nil

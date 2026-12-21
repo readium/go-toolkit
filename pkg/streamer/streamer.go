@@ -76,7 +76,7 @@ func New(config Config) Streamer {
 	}
 
 	defaultParsers := []parser.PublicationParser{
-		epub.NewParser(nil), // TODO pass strategy
+		epub.NewParser(),
 		pdf.NewParser(),
 		webpub.NewParserWithOptions(config.HttpClient, config.WebPubOptions...),
 		image.NewParser(),

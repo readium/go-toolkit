@@ -1,12 +1,9 @@
 package extensions
 
-import "slices"
-
-import "encoding/json"
-
-func Pointer[T any](val T) *T {
-	return &val
-}
+import (
+	"encoding/json"
+	"slices"
+)
 
 func Contains[T comparable](slice []T, element T) bool {
 	return slices.Contains(slice, element)

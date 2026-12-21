@@ -563,9 +563,7 @@ func TestEncryptRWPRefusesReservedPaths(t *testing.T) {
 	// Links under ~readium/ are taken for links to publication services.
 	m := strings.Replace(testRWPManifest, `"href": "chapter.html"`, `"href": "~readium/chapter.html"`, 1)
 	files := map[string][]byte{"manifest.json": []byte(m)}
-	for name, data := range testRWPFiles {
-		files[name] = data
-	}
+	maps.Copy(files, testRWPFiles)
 	files["~readium/chapter.html"] = files["chapter.html"]
 	delete(files, "chapter.html")
 	err := EncryptRWP(t.Context(), fileAsset(t, zipFiles(t, "reserved.webpub", files)), testKey("x"), io.Discard, Options{})
@@ -1212,9 +1210,7 @@ func TestInjectLicenseRequiresEncryptedResources(t *testing.T) {
 	assert.ErrorContains(t, err, "no resource of the package is declared LCP-encrypted")
 
 	rwp := map[string][]byte{"manifest.json": []byte(testRWPManifest), protection.PathRWPLCPLicense: license.Raw()}
-	for name, data := range testRWPFiles {
-		rwp[name] = data
-	}
+	maps.Copy(rwp, testRWPFiles)
 	assert.ErrorIs(t, inject(zipFiles(t, "clear.webpub", rwp)), ErrNotProtected)
 
 	// So were leftover declarations of resources which aren't encrypted.
@@ -2301,7 +2297,7 @@ func TestStreamerMergesEquivalentHrefs(t *testing.T) {
 		unbounded := regexp.MustCompile(`(?s)<EncryptionProperties.*</EncryptionProperties>`).ReplaceAllString(entry, "")
 		return strings.Replace(doc, entry, bounded+unbounded, 1)
 	})
-	builder, err := epubparser.NewParser(nil).Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
+	builder, err := epubparser.NewParser().Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
 	require.NoError(t, err)
 	link := builder.Manifest.LinkWithHref(manifest.MustNewHREFFromString(href, false).Resolve(nil, nil))
 	require.NotNil(t, link)
@@ -2493,7 +2489,7 @@ func TestRemoteEPUBDeclarationsStayRemote(t *testing.T) {
 		path := writeTemp(t, "licensed.epub", licensed.Bytes())
 
 		cover := manifest.MustNewHREFFromString("OEBPS/images/cover.jpg", false)
-		builder, err := epubparser.NewParser(nil).Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
+		builder, err := epubparser.NewParser().Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
 		require.NoError(t, err)
 		link := builder.Manifest.LinkWithHref(cover.Resolve(nil, nil))
 		require.NotNil(t, link)
@@ -2836,7 +2832,7 @@ func TestRemoteEncryptionKeysAreDistinct(t *testing.T) {
 	remote := `<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="` + protection.AlgorithmIDPFObfuscation + `"/><CipherData><CipherReference URI="file:font.otf"/></CipherData></EncryptedData></encryption>`
 	files[protection.PathEPUBEncryption] = []byte(strings.Replace(string(files[protection.PathEPUBEncryption]), "</encryption>", remote, 1))
 	path := zipFiles(t, "local-font.epub", files)
-	builder, err := epubparser.NewParser(nil).Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
+	builder, err := epubparser.NewParser().Parse(t.Context(), fileAsset(t, path), archiveFetcher(t, path))
 	require.NoError(t, err)
 	local := builder.Manifest.LinkWithHref(url.MustURLFromString("./file:font.otf"))
 	require.NotNil(t, local)

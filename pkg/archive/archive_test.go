@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var archives = []string{"./testdata/epub.epub", "./testdata/epub"}
+var archives = []string{"./testdata/epub.epub", "./testdata/epub", "./testdata/epub.rar"}
 
 var entryList = []string{
 	"mimetype",

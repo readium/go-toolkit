@@ -335,8 +335,9 @@ func readEPUB(ctx context.Context, a asset.PublicationAsset, f fetcher.Fetcher, 
 	}
 
 	// The parser is only used to learn about the resources: media types and
-	// roles. Bytes are always read from the raw fetcher.
-	builder, err := epubparser.NewParser(nil).Parse(ctx, a, f)
+	// roles. Bytes are always read from the raw fetcher. Comics are left as
+	// they are packaged rather than converted into a Divina.
+	builder, err := epubparser.NewParser(epubparser.WithDivinaSniffingLevel(epubparser.DivinaSniffingLevelNone)).Parse(ctx, a, f)
 	if err != nil {
 		return nil, errors.Wrap(err, "lcp: failed parsing EPUB")
 	}

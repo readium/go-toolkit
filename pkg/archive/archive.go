@@ -22,7 +22,15 @@ type SchemeSpecificArchiveFactory interface {
 
 type DefaultArchiveFactory struct {
 	gozipFactory    gozipArchiveFactory
+	rarFactory      rarArchiveFactory
 	explodedFactory explodedArchiveFactory
+}
+
+// ArchiveOptions configures format-specific archive options for
+// [DefaultArchiveFactory] and remote archive factories.
+type ArchiveOptions struct {
+	ZIP ZIPOptions
+	RAR RAROptions
 }
 
 // NewArchiveFactoryWithOptions returns the default factory, opening ZIP
@@ -30,6 +38,17 @@ type DefaultArchiveFactory struct {
 func NewArchiveFactoryWithOptions(options ZIPOptions) DefaultArchiveFactory {
 	return DefaultArchiveFactory{
 		gozipFactory: gozipArchiveFactory{options: &options},
+	}
+}
+
+// NewArchiveFactoryWithArchiveOptions returns the default factory configured
+// with format-specific ZIP and RAR options.
+func NewArchiveFactoryWithArchiveOptions(options ArchiveOptions) DefaultArchiveFactory {
+	z := options.ZIP
+	r := options.RAR
+	return DefaultArchiveFactory{
+		gozipFactory: gozipArchiveFactory{options: &z},
+		rarFactory:   rarArchiveFactory{options: &r},
 	}
 }
 
@@ -41,15 +60,23 @@ func (e DefaultArchiveFactory) Open(ctx context.Context, location url.URL, passw
 	}
 
 	path := u.ToFilepath()
-	st, err := os.Stat(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if st.IsDir() {
-		return e.explodedFactory.Open(path, password)
-	} else {
-		return e.gozipFactory.Open(path, password)
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
 	}
+	if fi.IsDir() {
+		_ = f.Close()
+		return e.explodedFactory.Open(path, password)
+	}
+	if isRARReaderAt(f, fi.Size()) {
+		return e.rarFactory.openFile(f, fi, path, password)
+	}
+	return e.gozipFactory.openFile(f, fi, path, password)
 }
 
 // OpenBytes implements ArchiveFactory
@@ -57,15 +84,33 @@ func (e DefaultArchiveFactory) OpenBytes(ctx context.Context, data []byte, passw
 	if data == nil {
 		return nil, errors.New("archive is nil")
 	}
+	if isRARSignature(data) {
+		return e.rarFactory.OpenBytes(data, password)
+	}
 	return e.gozipFactory.OpenBytes(data, password)
 }
 
-// OpenBytes implements ArchiveFactory
+// OpenReader implements ArchiveFactory
 func (e DefaultArchiveFactory) OpenReader(ctx context.Context, reader ReaderAtCloser, size int64, password string, minimizeReads bool) (Archive, error) {
 	if reader == nil {
 		return nil, errors.New("archive is nil")
 	}
+	if isRARReaderAt(reader, size) {
+		return e.rarFactory.OpenReader(reader, size, password, minimizeReads)
+	}
 	return e.gozipFactory.OpenReader(reader, size, password, minimizeReads)
+}
+
+func isRARReaderAt(ra io.ReaderAt, size int64) bool {
+	if size < int64(len(rarSig15)) {
+		return false
+	}
+	var sig [rarMaxSigLen]byte
+	n, err := ra.ReadAt(sig[:], 0)
+	if err != nil && err != io.EOF {
+		return false
+	}
+	return isRARSignature(sig[:n])
 }
 
 // CanOpen implements SchemeSpecificArchiveFactory

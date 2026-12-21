@@ -3,7 +3,6 @@ package pub
 import (
 	"testing"
 
-	"github.com/readium/go-toolkit/pkg/internal/extensions"
 	"github.com/readium/go-toolkit/pkg/manifest"
 	"github.com/readium/go-toolkit/pkg/mediatype"
 	"github.com/readium/go-toolkit/pkg/util/url"
@@ -24,8 +23,8 @@ func TestPerResourcePositionsServiceSingleReadingOrder(t *testing.T) {
 		Href:      url.MustURLFromString("res"),
 		MediaType: mediatype.PNG,
 		Locations: manifest.Locations{
-			Position:         extensions.Pointer(uint(1)),
-			TotalProgression: extensions.Pointer(float64(0.0)),
+			Position:         new(uint(1)),
+			TotalProgression: new(float64(0.0)),
 		},
 	}}, service.Positions(t.Context()))
 }
@@ -45,16 +44,16 @@ func TestPerResourcePositionsServiceMultiReadingOrder(t *testing.T) {
 			Href:      url.MustURLFromString("res"),
 			MediaType: mediatype.Binary,
 			Locations: manifest.Locations{
-				Position:         extensions.Pointer(uint(1)),
-				TotalProgression: extensions.Pointer(float64(0.0)),
+				Position:         new(uint(1)),
+				TotalProgression: new(float64(0.0)),
 			},
 		},
 		{
 			Href:      url.MustURLFromString("chap1"),
 			MediaType: mediatype.PNG,
 			Locations: manifest.Locations{
-				Position:         extensions.Pointer(uint(2)),
-				TotalProgression: extensions.Pointer(float64(1.0 / 3.0)),
+				Position:         new(uint(2)),
+				TotalProgression: new(float64(1.0 / 3.0)),
 			},
 		},
 		{
@@ -62,8 +61,8 @@ func TestPerResourcePositionsServiceMultiReadingOrder(t *testing.T) {
 			MediaType: mediatype.PNG,
 			Title:     "Chapter 2",
 			Locations: manifest.Locations{
-				Position:         extensions.Pointer(uint(3)),
-				TotalProgression: extensions.Pointer(float64(2.0 / 3.0)),
+				Position:         new(uint(3)),
+				TotalProgression: new(float64(2.0 / 3.0)),
 			},
 		},
 	}, service.Positions(t.Context()))
@@ -80,8 +79,8 @@ func TestPerResourcePositionsServiceMediaTypeFallback(t *testing.T) {
 		Href:      url.MustURLFromString("res"),
 		MediaType: mt,
 		Locations: manifest.Locations{
-			Position:         extensions.Pointer(uint(1)),
-			TotalProgression: extensions.Pointer(float64(0.0)),
+			Position:         new(uint(1)),
+			TotalProgression: new(float64(0.0)),
 		},
 	}}, service.Positions(t.Context()))
 }

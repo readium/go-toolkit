@@ -229,7 +229,8 @@ func (r *remoteZIPAdapter) ReadAt(p []byte, off int64) (int, error) {
 			// PK\x03\x04 is the signature of a ZIP's local file header. This confirms our suspsicion that it's
 			// what it seems. The possibility of it being something else is very very low at this point.
 
-			// Get compression method
+			// Get general-purpose flags and compression method
+			flags := binary.LittleEndian.Uint16(fileHeaderBuf[6:])
 			compressionMethod := binary.LittleEndian.Uint16(fileHeaderBuf[8:])
 			var bodySize uint32
 
@@ -249,11 +250,11 @@ func (r *remoteZIPAdapter) ReadAt(p []byte, off int64) (int, error) {
 				// ZIP64 is not supported by this routine, but the header can still be cached
 				r.cacheHeader(off, fileHeaderBuf)
 			} else {
-				if compressionMethod == zip.Store {
-					// File is uncompressed
+				if compressionMethod == zip.Store && flags&zipFlagEncrypted == 0 {
+					// File is uncompressed and unencrypted
 					bodySize = uncompressedSize
 				} else {
-					// File is compressed
+					// File is compressed or encrypted (compressedSize includes crypto framing)
 					bodySize = compressedSize
 				}
 

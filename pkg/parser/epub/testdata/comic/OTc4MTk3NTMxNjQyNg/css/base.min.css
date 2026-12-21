@@ -1,0 +1,401 @@
+html{color:#000;background:#FFF;}
+body,div,dl,dt,dd,ul,ol,li,h1,h2,h3,h4,h5,h6,pre,code,form,fieldset,legend,input,textarea,p,blockquote,th,td{margin:0;padding:0;}
+table{border-collapse:collapse;border-spacing:0;}
+fieldset,img{border:0;}
+address,caption,cite,code,dfn,em,strong,th,var{font-style:normal;font-weight:normal;}
+li{list-style:none;}
+caption,th{text-align:left;}
+h1,h2,h3,h4,h5,h6{font-size:100%;font-weight:normal;}
+q:before,q:after{content:'';}
+abbr,acronym{border:0;font-variant:normal;}
+sup{vertical-align:text-top;}
+sub{vertical-align:text-bottom;}
+input,textarea,select{font-family:"inherit";font-size:inherit;font-weight:inherit;}
+input,textarea,select{font-size:100%;}
+legend{color:#000;}
+
+body
+{
+	padding: 0pt;
+	text-rendering:optimizeSpeed;
+}
+
+img {position: absolute; left: 0px; top: 0px; width: 1485px; height: 2228px; z-index: -1;}
+
+span {font-size: inherit;}
+ 
+
+div.fs {
+	left: 0px;
+	top:0px;
+	height: 2228px;
+	width: 1485px;
+	position: absolute;
+}
+.verso
+{
+	left: 0px;
+	top:0px;
+	height: 2228px;
+	width: 1485px;
+	position: absolute;
+}
+.image{
+	position: absolute; 
+	height: 2228px;
+	width: 1485px;
+	background-size: 100%;
+}
+
+a {
+	color: inherit;
+	text-decoration: none;
+}
+
+
+._ {
+display: inline-block;
+color: transparent;
+z-index: -1;
+}
+.c{position:absolute; border:0; padding:0; margin:0; display:block}
+
+#insert1{background-image:url("../images/insert1.jpg");}
+#insert2{background-image:url("../images/insert2.jpg");}
+#insert3{background-image:url("../images/insert3.jpg");}
+#insert4{background-image:url("../images/insert4.jpg");}
+#page001{background-image:url("../images/page001.jpg");}
+#page002{background-image:url("../images/page002.jpg");}
+#page003{background-image:url("../images/page003.jpg");}
+#page004{background-image:url("../images/page004.jpg");}
+#page005{background-image:url("../images/page005.jpg");}
+#page006{background-image:url("../images/page006.jpg");}
+#page007{background-image:url("../images/page007.jpg");}
+#page008{background-image:url("../images/page008.jpg");}
+#page009{background-image:url("../images/page009.jpg");}
+#page010{background-image:url("../images/page010.jpg");}
+#page011{background-image:url("../images/page011.jpg");}
+#page012{background-image:url("../images/page012.jpg");}
+#page013{background-image:url("../images/page013.jpg");}
+#page014{background-image:url("../images/page014.jpg");}
+#page015{background-image:url("../images/page015.jpg");}
+#page016{background-image:url("../images/page016.jpg");}
+#page017{background-image:url("../images/page017.jpg");}
+#page018{background-image:url("../images/page018.jpg");}
+#page019{background-image:url("../images/page019.jpg");}
+#page020{background-image:url("../images/page020.jpg");}
+#page021{background-image:url("../images/page021.jpg");}
+#page022{background-image:url("../images/page022.jpg");}
+#page023{background-image:url("../images/page023.jpg");}
+#page024{background-image:url("../images/page024.jpg");}
+#page025{background-image:url("../images/page025.jpg");}
+#page026{background-image:url("../images/page026.jpg");}
+#page027{background-image:url("../images/page027.jpg");}
+#page028{background-image:url("../images/page028.jpg");}
+#page029{background-image:url("../images/page029.jpg");}
+#page030{background-image:url("../images/page030.jpg");}
+#page031{background-image:url("../images/page031.jpg");}
+#page032{background-image:url("../images/page032.jpg");}
+#page033{background-image:url("../images/page033.jpg");}
+#page034{background-image:url("../images/page034.jpg");}
+#page035{background-image:url("../images/page035.jpg");}
+#page036{background-image:url("../images/page036.jpg");}
+#page037{background-image:url("../images/page037.jpg");}
+#page038{background-image:url("../images/page038.jpg");}
+#page039{background-image:url("../images/page039.jpg");}
+#page040{background-image:url("../images/page040.jpg");}
+#page041{background-image:url("../images/page041.jpg");}
+#page042{background-image:url("../images/page042.jpg");}
+#page043{background-image:url("../images/page043.jpg");}
+#page044{background-image:url("../images/page044.jpg");}
+#page045{background-image:url("../images/page045.jpg");}
+#page046{background-image:url("../images/page046.jpg");}
+#page047{background-image:url("../images/page047.jpg");}
+#page048{background-image:url("../images/page048.jpg");}
+#page049{background-image:url("../images/page049.jpg");}
+#page050{background-image:url("../images/page050.jpg");}
+#page051{background-image:url("../images/page051.jpg");}
+#page052{background-image:url("../images/page052.jpg");}
+#page053{background-image:url("../images/page053.jpg");}
+#page054{background-image:url("../images/page054.jpg");}
+#page055{background-image:url("../images/page055.jpg");}
+#page056{background-image:url("../images/page056.jpg");}
+#page057{background-image:url("../images/page057.jpg");}
+#page058{background-image:url("../images/page058.jpg");}
+#page059{background-image:url("../images/page059.jpg");}
+#page060{background-image:url("../images/page060.jpg");}
+#page061{background-image:url("../images/page061.jpg");}
+#page062{background-image:url("../images/page062.jpg");}
+#page063{background-image:url("../images/page063.jpg");}
+#page064{background-image:url("../images/page064.jpg");}
+#page065{background-image:url("../images/page065.jpg");}
+#page066{background-image:url("../images/page066.jpg");}
+#page067{background-image:url("../images/page067.jpg");}
+#page068{background-image:url("../images/page068.jpg");}
+#page069{background-image:url("../images/page069.jpg");}
+#page070{background-image:url("../images/page070.jpg");}
+#page071{background-image:url("../images/page071.jpg");}
+#page072{background-image:url("../images/page072.jpg");}
+#page073{background-image:url("../images/page073.jpg");}
+#page074{background-image:url("../images/page074.jpg");}
+#page075{background-image:url("../images/page075.jpg");}
+#page076{background-image:url("../images/page076.jpg");}
+#page077{background-image:url("../images/page077.jpg");}
+#page078{background-image:url("../images/page078.jpg");}
+#page079{background-image:url("../images/page079.jpg");}
+#page080{background-image:url("../images/page080.jpg");}
+#page081{background-image:url("../images/page081.jpg");}
+#page082{background-image:url("../images/page082.jpg");}
+#page083{background-image:url("../images/page083.jpg");}
+#page084{background-image:url("../images/page084.jpg");}
+#page085{background-image:url("../images/page085.jpg");}
+#page086{background-image:url("../images/page086.jpg");}
+#page087{background-image:url("../images/page087.jpg");}
+#page088{background-image:url("../images/page088.jpg");}
+#page089{background-image:url("../images/page089.jpg");}
+#page090{background-image:url("../images/page090.jpg");}
+#page091{background-image:url("../images/page091.jpg");}
+#page092{background-image:url("../images/page092.jpg");}
+#page093{background-image:url("../images/page093.jpg");}
+#page094{background-image:url("../images/page094.jpg");}
+#page095{background-image:url("../images/page095.jpg");}
+#page096{background-image:url("../images/page096.jpg");}
+#page097{background-image:url("../images/page097.jpg");}
+#page098{background-image:url("../images/page098.jpg");}
+#page099{background-image:url("../images/page099.jpg");}
+#page100{background-image:url("../images/page100.jpg");}
+#page101{background-image:url("../images/page101.jpg");}
+#page102{background-image:url("../images/page102.jpg");}
+#page103{background-image:url("../images/page103.jpg");}
+#page104{background-image:url("../images/page104.jpg");}
+#page105{background-image:url("../images/page105.jpg");}
+#page106{background-image:url("../images/page106.jpg");}
+#page107{background-image:url("../images/page107.jpg");}
+#page108{background-image:url("../images/page108.jpg");}
+#page109{background-image:url("../images/page109.jpg");}
+#page110{background-image:url("../images/page110.jpg");}
+#page111{background-image:url("../images/page111.jpg");}
+#page112{background-image:url("../images/page112.jpg");}
+#page113{background-image:url("../images/page113.jpg");}
+#page114{background-image:url("../images/page114.jpg");}
+#page115{background-image:url("../images/page115.jpg");}
+#page116{background-image:url("../images/page116.jpg");}
+#page117{background-image:url("../images/page117.jpg");}
+#page118{background-image:url("../images/page118.jpg");}
+#page119{background-image:url("../images/page119.jpg");}
+#page120{background-image:url("../images/page120.jpg");}
+#page121{background-image:url("../images/page121.jpg");}
+#page122{background-image:url("../images/page122.jpg");}
+#page123{background-image:url("../images/page123.jpg");}
+#page124{background-image:url("../images/page124.jpg");}
+#page125{background-image:url("../images/page125.jpg");}
+#page126{background-image:url("../images/page126.jpg");}
+#page127{background-image:url("../images/page127.jpg");}
+#page128{background-image:url("../images/page128.jpg");}
+#page129{background-image:url("../images/page129.jpg");}
+#page130{background-image:url("../images/page130.jpg");}
+#page131{background-image:url("../images/page131.jpg");}
+#page132{background-image:url("../images/page132.jpg");}
+#page133{background-image:url("../images/page133.jpg");}
+#page134{background-image:url("../images/page134.jpg");}
+#page135{background-image:url("../images/page135.jpg");}
+#page136{background-image:url("../images/page136.jpg");}
+#page137{background-image:url("../images/page137.jpg");}
+#page138{background-image:url("../images/page138.jpg");}
+#page139{background-image:url("../images/page139.jpg");}
+#page140{background-image:url("../images/page140.jpg");}
+#page141{background-image:url("../images/page141.jpg");}
+#page142{background-image:url("../images/page142.jpg");}
+#page143{background-image:url("../images/page143.jpg");}
+#page144{background-image:url("../images/page144.jpg");}
+#page145{background-image:url("../images/page145.jpg");}
+#page146{background-image:url("../images/page146.jpg");}
+#page147{background-image:url("../images/page147.jpg");}
+#page148{background-image:url("../images/page148.jpg");}
+#page149{background-image:url("../images/page149.jpg");}
+#page150{background-image:url("../images/page150.jpg");}
+#page151{background-image:url("../images/page151.jpg");}
+#page152{background-image:url("../images/page152.jpg");}
+#page153{background-image:url("../images/page153.jpg");}
+#page154{background-image:url("../images/page154.jpg");}
+#page155{background-image:url("../images/page155.jpg");}
+#page156{background-image:url("../images/page156.jpg");}
+#page157{background-image:url("../images/page157.jpg");}
+#page158{background-image:url("../images/page158.jpg");}
+#page159{background-image:url("../images/page159.jpg");}
+#page160{background-image:url("../images/page160.jpg");}
+#page161{background-image:url("../images/page161.jpg");}
+#page162{background-image:url("../images/page162.jpg");}
+#page163{background-image:url("../images/page163.jpg");}
+#page164{background-image:url("../images/page164.jpg");}
+#page165{background-image:url("../images/page165.jpg");}
+#page166{background-image:url("../images/page166.jpg");}
+#page167{background-image:url("../images/page167.jpg");}
+#page168{background-image:url("../images/page168.jpg");}
+#page169{background-image:url("../images/page169.jpg");}
+#page170{background-image:url("../images/page170.jpg");}
+#page171{background-image:url("../images/page171.jpg");}
+#page172{background-image:url("../images/page172.jpg");}
+#page173{background-image:url("../images/page173.jpg");}
+#page174{background-image:url("../images/page174.jpg");}
+#page175{background-image:url("../images/page175.jpg");}
+#page176{background-image:url("../images/page176.jpg");}
+#page177{background-image:url("../images/page177.jpg");}
+#page178{background-image:url("../images/page178.jpg");}
+#page179{background-image:url("../images/page179.jpg");}
+#page180{background-image:url("../images/page180.jpg");}
+#page181{background-image:url("../images/page181.jpg");}
+#page182{background-image:url("../images/page182.jpg");}
+#page183{background-image:url("../images/page183.jpg");}
+#page184{background-image:url("../images/page184.jpg");}
+#page185{background-image:url("../images/page185.jpg");}
+#page186{background-image:url("../images/page186.jpg");}
+#page187{background-image:url("../images/page187.jpg");}
+#page188{background-image:url("../images/page188.jpg");}
+#page189{background-image:url("../images/page189.jpg");}
+#page190{background-image:url("../images/page190.jpg");}
+#page191{background-image:url("../images/page191.jpg");}
+#page192{background-image:url("../images/page192.jpg");}
+#page193{background-image:url("../images/page193.jpg");}
+#page194{background-image:url("../images/page194.jpg");}
+#page195{background-image:url("../images/page195.jpg");}
+#page196{background-image:url("../images/page196.jpg");}
+#page197{background-image:url("../images/page197.jpg");}
+#page198{background-image:url("../images/page198.jpg");}
+#page199{background-image:url("../images/page199.jpg");}
+#page200{background-image:url("../images/page200.jpg");}
+#page201{background-image:url("../images/page201.jpg");}
+#page202{background-image:url("../images/page202.jpg");}
+#page203{background-image:url("../images/page203.jpg");}
+#page204{background-image:url("../images/page204.jpg");}
+#page205{background-image:url("../images/page205.jpg");}
+#page206{background-image:url("../images/page206.jpg");}
+#page207{background-image:url("../images/page207.jpg");}
+#page208{background-image:url("../images/page208.jpg");}
+#page209{background-image:url("../images/page209.jpg");}
+#page210{background-image:url("../images/page210.jpg");}
+#page211{background-image:url("../images/page211.jpg");}
+#page212{background-image:url("../images/page212.jpg");}
+#page213{background-image:url("../images/page213.jpg");}
+#page214{background-image:url("../images/page214.jpg");}
+#page215{background-image:url("../images/page215.jpg");}
+#page216{background-image:url("../images/page216.jpg");}
+#page217{background-image:url("../images/page217.jpg");}
+#page218{background-image:url("../images/page218.jpg");}
+#page219{background-image:url("../images/page219.jpg");}
+#page220{background-image:url("../images/page220.jpg");}
+#page221{background-image:url("../images/page221.jpg");}
+#page222{background-image:url("../images/page222.jpg");}
+#page223{background-image:url("../images/page223.jpg");}
+#page224{background-image:url("../images/page224.jpg");}
+#page225{background-image:url("../images/page225.jpg");}
+#page226{background-image:url("../images/page226.jpg");}
+#page227{background-image:url("../images/page227.jpg");}
+#page228{background-image:url("../images/page228.jpg");}
+#page229{background-image:url("../images/page229.jpg");}
+#page230{background-image:url("../images/page230.jpg");}
+#page231{background-image:url("../images/page231.jpg");}
+#page232{background-image:url("../images/page232.jpg");}
+#page233{background-image:url("../images/page233.jpg");}
+#page234{background-image:url("../images/page234.jpg");}
+#page235{background-image:url("../images/page235.jpg");}
+#page236{background-image:url("../images/page236.jpg");}
+#page237{background-image:url("../images/page237.jpg");}
+#page238{background-image:url("../images/page238.jpg");}
+#page239{background-image:url("../images/page239.jpg");}
+#page240{background-image:url("../images/page240.jpg");}
+#page241{background-image:url("../images/page241.jpg");}
+#page242{background-image:url("../images/page242.jpg");}
+#page243{background-image:url("../images/page243.jpg");}
+#page244{background-image:url("../images/page244.jpg");}
+#page245{background-image:url("../images/page245.jpg");}
+#page246{background-image:url("../images/page246.jpg");}
+#page247{background-image:url("../images/page247.jpg");}
+#page248{background-image:url("../images/page248.jpg");}
+#page249{background-image:url("../images/page249.jpg");}
+#page250{background-image:url("../images/page250.jpg");}
+#page251{background-image:url("../images/page251.jpg");}
+#page252{background-image:url("../images/page252.jpg");}
+#page253{background-image:url("../images/page253.jpg");}
+#page254{background-image:url("../images/page254.jpg");}
+#page255{background-image:url("../images/page255.jpg");}
+#page256{background-image:url("../images/page256.jpg");}
+#page257{background-image:url("../images/page257.jpg");}
+#page258{background-image:url("../images/page258.jpg");}
+#page259{background-image:url("../images/page259.jpg");}
+#page260{background-image:url("../images/page260.jpg");}
+#page261{background-image:url("../images/page261.jpg");}
+#page262{background-image:url("../images/page262.jpg");}
+#page263{background-image:url("../images/page263.jpg");}
+#page264{background-image:url("../images/page264.jpg");}
+#page265{background-image:url("../images/page265.jpg");}
+#page266{background-image:url("../images/page266.jpg");}
+#page267{background-image:url("../images/page267.jpg");}
+#page268{background-image:url("../images/page268.jpg");}
+#page269{background-image:url("../images/page269.jpg");}
+#page270{background-image:url("../images/page270.jpg");}
+#page271{background-image:url("../images/page271.jpg");}
+#page272{background-image:url("../images/page272.jpg");}
+#page273{background-image:url("../images/page273.jpg");}
+#page274{background-image:url("../images/page274.jpg");}
+#page275{background-image:url("../images/page275.jpg");}
+#page276{background-image:url("../images/page276.jpg");}
+#page277{background-image:url("../images/page277.jpg");}
+#page278{background-image:url("../images/page278.jpg");}
+#page279{background-image:url("../images/page279.jpg");}
+#page280{background-image:url("../images/page280.jpg");}
+#page281{background-image:url("../images/page281.jpg");}
+#page282{background-image:url("../images/page282.jpg");}
+#page283{background-image:url("../images/page283.jpg");}
+#page284{background-image:url("../images/page284.jpg");}
+#page285{background-image:url("../images/page285.jpg");}
+#page286{background-image:url("../images/page286.jpg");}
+#page287{background-image:url("../images/page287.jpg");}
+#page288{background-image:url("../images/page288.jpg");}
+#page289{background-image:url("../images/page289.jpg");}
+#page290{background-image:url("../images/page290.jpg");}
+#page291{background-image:url("../images/page291.jpg");}
+#page292{background-image:url("../images/page292.jpg");}
+#page293{background-image:url("../images/page293.jpg");}
+#page294{background-image:url("../images/page294.jpg");}
+#page295{background-image:url("../images/page295.jpg");}
+#page296{background-image:url("../images/page296.jpg");}
+#page297{background-image:url("../images/page297.jpg");}
+#page298{background-image:url("../images/page298.jpg");}
+#page299{background-image:url("../images/page299.jpg");}
+#page300{background-image:url("../images/page300.jpg");}
+#page301{background-image:url("../images/page301.jpg");}
+#page302{background-image:url("../images/page302.jpg");}
+#page303{background-image:url("../images/page303.jpg");}
+#page304{background-image:url("../images/page304.jpg");}
+#page305{background-image:url("../images/page305.jpg");}
+#page306{background-image:url("../images/page306.jpg");}
+#page307{background-image:url("../images/page307.jpg");}
+#page308{background-image:url("../images/page308.jpg");}
+#page309{background-image:url("../images/page309.jpg");}
+#page310{background-image:url("../images/page310.jpg");}
+#page311{background-image:url("../images/page311.jpg");}
+#page312{background-image:url("../images/page312.jpg");}
+#page313{background-image:url("../images/page313.jpg");}
+#page314{background-image:url("../images/page314.jpg");}
+#page315{background-image:url("../images/page315.jpg");}
+#page316{background-image:url("../images/page316.jpg");}
+#page317{background-image:url("../images/page317.jpg");}
+#page318{background-image:url("../images/page318.jpg");}
+#page319{background-image:url("../images/page319.jpg");}
+#page320{background-image:url("../images/page320.jpg");}
+
+.t {position:absolute;
+    -webkit-transform-origin: bottom left;
+    -ms-transform-origin: bottom left;
+    transform-origin: bottom left;
+    -webkit-transform: scale(0.25);
+    -ms-transform: scale(0.25);
+    transform: scale(0.25);
+    z-index: 2;
+    position:absolute;
+    width: 1485%;
+    line-height: 1.5;
+    white-space:pre;
+    opacity:0;
+}

@@ -608,7 +608,7 @@ func TestMetadataCollectionLocalizedSeries(t *testing.T) {
 			"fr": "Série A",
 		}),
 		Identifier: "ser-a",
-		Position:   floatP(2.0),
+		Position:   new(2.0),
 	})
 }
 
@@ -622,7 +622,7 @@ func TestMetadataCollectionSeriesWithPosition(t *testing.T) {
 		LocalizedName: manifest.NewLocalizedStringFromStrings(map[string]string{
 			"en": "Series B",
 		}),
-		Position: floatP(1.5),
+		Position: new(1.5),
 	}
 
 	assert.Contains(t, m2.BelongsToSeries(), expected)

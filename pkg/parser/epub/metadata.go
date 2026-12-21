@@ -1047,6 +1047,13 @@ func (m *PubMetadataAdapter) Layout() manifest.Layout {
 		} else {
 			layoutProp = m.FirstValue(VocabularyRendition + "layout")
 		}
+		if layoutProp == "" {
+			// Seen in some comic EPUBs...
+			// <meta name="fixed-layout" content="true" />
+			if m.FirstValue(VocabularyMeta+"fixed-layout") == "true" {
+				layoutProp = "pre-paginated"
+			}
+		}
 
 		m._layout = manifest.LayoutReflowable
 		switch layoutProp {

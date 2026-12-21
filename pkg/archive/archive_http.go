@@ -14,18 +14,14 @@ import (
 )
 
 type HTTPArchiveFactory struct {
-	client  *http.Client
-	config  RemoteArchiveConfig
-	options *ZIPOptions
+	client     *http.Client
+	config     RemoteArchiveConfig
+	options    *ZIPOptions
+	rarOptions *RAROptions
 }
 
 // Open implements ArchiveFactory
 func (e HTTPArchiveFactory) Open(ctx context.Context, location url.URL, password string) (Archive, error) {
-	// Go's built-in zip reader doesn't support passwords.
-	if password != "" {
-		return nil, errors.New("password-protected archives not supported")
-	}
-
 	absLocation, ok := location.(url.AbsoluteURL)
 	if !ok {
 		return nil, errors.New("HTTP archive location is not an absolute URL")
@@ -57,9 +53,8 @@ func (e HTTPArchiveFactory) Open(ctx context.Context, location url.URL, password
 		return nil, errors.New("HTTP server returned zero content length")
 	}
 
-	// Setup remote ZIP archive reading
-	rdr := newRemoteZIPAdapter(RemoteArchiveReaderFromHTTP(e.client, absLocation, resp.ContentLength), e.config)
-	return openRemoteZIP(ctx, rdr, resp.ContentLength, e.options)
+	// Setup remote archive reading (ZIP or RAR)
+	return openRemoteArchive(ctx, RemoteArchiveReaderFromHTTP(e.client, absLocation, resp.ContentLength), e.config, password, e.options, e.rarOptions)
 }
 
 // CanOpen implements SchemeSpecificArchiveFactory
@@ -84,13 +79,26 @@ func NewHTTPArchiveFactory(client *http.Client, config RemoteArchiveConfig) HTTP
 	}
 }
 
-// NewHTTPArchiveFactoryWithOptions returns a factory of remote ZIP archives
-// opened with the given options.
+// NewHTTPArchiveFactoryWithOptions returns a factory of remote archives
+// opened with the given ZIP options.
 func NewHTTPArchiveFactoryWithOptions(client *http.Client, config RemoteArchiveConfig, options ZIPOptions) HTTPArchiveFactory {
 	return HTTPArchiveFactory{
 		client:  client,
 		config:  config,
 		options: &options,
+	}
+}
+
+// NewHTTPArchiveFactoryWithArchiveOptions returns a factory of remote archives
+// opened with format-specific ZIP and RAR options.
+func NewHTTPArchiveFactoryWithArchiveOptions(client *http.Client, config RemoteArchiveConfig, options ArchiveOptions) HTTPArchiveFactory {
+	z := options.ZIP
+	r := options.RAR
+	return HTTPArchiveFactory{
+		client:     client,
+		config:     config,
+		options:    &z,
+		rarOptions: &r,
 	}
 }
 

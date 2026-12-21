@@ -28,11 +28,15 @@ type remoteDirectory struct {
 	end     int64
 }
 
-func openRemoteZIP(ctx context.Context, rdr *remoteZIPAdapter, size int64, options *ZIPOptions) (Archive, error) {
+func openRemoteZIP(ctx context.Context, rdr *remoteZIPAdapter, size int64, password string, options *ZIPOptions) (Archive, error) {
 	rdr.openContext = ctx
-	if err := rdr.prefetchDirectory(); err != nil {
+	if _, err := rdr.prefetchDirectory(); err != nil {
 		return nil, err
 	}
+	return finishOpenRemoteZIP(rdr, size, password, options)
+}
+
+func finishOpenRemoteZIP(rdr *remoteZIPAdapter, size int64, password string, options *ZIPOptions) (Archive, error) {
 	zr, err := zip.NewReader(rdr, size)
 	if err != nil {
 		return nil, err
@@ -42,6 +46,7 @@ func openRemoteZIP(ctx context.Context, rdr *remoteZIPAdapter, size int64, optio
 	cfg := GoZIPArchiveConfig{
 		Size:          size,
 		MinimizeReads: true,
+		Password:      password,
 	}
 	if options != nil {
 		cfg.ZIPOptions = *options
@@ -67,41 +72,41 @@ func (r *remoteZIPAdapter) fetchExactRange(offset, length int64) ([]byte, error)
 	return buf, nil
 }
 
-func (r *remoteZIPAdapter) prefetchDirectory() error {
+func (r *remoteZIPAdapter) prefetchDirectory() (bool, error) {
 	size := r.rdr.Size()
 	if size < directoryEndLen {
-		return nil // Leave short archives to zip.NewReader.
+		return false, nil // Leave short archives to zip.NewReader.
 	}
 	if r.cacheAll() {
 		// Force the single full-object read now via ReadAt and verify any
 		// ZIP64 claim against the bytes actually present.
 		var probe [1]byte
 		if _, err := r.ReadAt(probe[:], 0); err != nil && err != io.EOF {
-			return err
+			return false, err
 		}
 		dir, ok, err := r.locateDirectory(r.completeBytes, 0)
 		if err != nil || !ok {
-			return err
+			return ok, err
 		}
 		if dir.records > maxUncountedRecords {
 			count := countHeadersInSlice(r.completeBytes[dir.start:dir.end])
 			if dir.records > max(count, maxUncountedRecords) {
-				return errors.Wrapf(zip.ErrFormat, "%d entries claimed by a central directory holding %d", dir.records, count)
+				return true, errors.Wrapf(zip.ErrFormat, "%d entries claimed by a central directory holding %d", dir.records, count)
 			}
 		}
-		return nil
+		return true, nil
 	}
 
 	tailOffset := size - r.zipTailSize
 	tail, err := r.fetchExactRange(tailOffset, r.zipTailSize)
 	if err != nil {
-		return err
+		return false, err
 	}
 	r.zipTail = tail
 
 	dir, ok, err := r.locateDirectory(tail, tailOffset)
 	if err != nil || !ok {
-		return err
+		return ok, err
 	}
 
 	// Fetch the portion of the central directory before the cached tail in one
@@ -111,17 +116,17 @@ func (r *remoteZIPAdapter) prefetchDirectory() error {
 	if dir.start < tailOffset {
 		prefix, err = r.readDirectoryPrefix(dir.start, tailOffset-dir.start)
 		if err != nil {
-			return err
+			return true, err
 		}
 	}
 
 	if dir.records > maxUncountedRecords {
 		count := countHeadersAcross(prefix, tail, dir.start, tailOffset, dir.end)
 		if dir.records > max(count, maxUncountedRecords) {
-			return errors.Wrapf(zip.ErrFormat, "%d entries claimed by a central directory holding %d", dir.records, count)
+			return true, errors.Wrapf(zip.ErrFormat, "%d entries claimed by a central directory holding %d", dir.records, count)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (r *remoteZIPAdapter) readDirectoryPrefix(offset, length int64) ([]byte, error) {
