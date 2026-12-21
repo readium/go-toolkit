@@ -18,6 +18,7 @@ const (
 	RoleBiblioref       GuidedNavigationRole = "biblioref"       // A reference to a bibliography entry.
 	RoleBlockquote      GuidedNavigationRole = "blockquote"      // Represents a section that is quoted from another source.
 	RoleBody            GuidedNavigationRole = "body"            // Represents the content of an HTML document.
+	RoleBubble          GuidedNavigationRole = "bubble"          // A character's speech or thoughts in a comic panel.
 	RoleCaption         GuidedNavigationRole = "caption"         // A caption for an image or a table.
 	RoleChapter         GuidedNavigationRole = "chapter"         // A major thematic section of content in a work.
 	RoleCell            GuidedNavigationRole = "cell"            // A single cell of tabular data or content.
@@ -65,6 +66,8 @@ const (
 	RoleNotice          GuidedNavigationRole = "notice"          // Notifies the user of consequences that might arise from an action or event. Examples include warnings, cautions and dangers.
 	RolePagebreak       GuidedNavigationRole = "pagebreak"       // A separator denoting the position before which a break occurs between two contiguous pages in a statically paginated version of the content.
 	RolePagelist        GuidedNavigationRole = "pagelist"        // A navigational aid that provides a list of links to the pagebreaks in the content.
+	RolePanel           GuidedNavigationRole = "panel"           // A single frame in a comic.
+	RolePanelGroup      GuidedNavigationRole = "panelGroup"      // A group of comic panels, such as a strip.
 	RoleParagraph       GuidedNavigationRole = "paragraph"       // Represents a paragraph.
 	RolePart            GuidedNavigationRole = "part"            // A major structural division in a work that contains a set of related sections dealing with a particular subject, narrative arc or similar encapsulated theme.
 	RolePreface         GuidedNavigationRole = "preface"         // An introductory section that precedes the work, typically written by the author of the work.
@@ -79,10 +82,16 @@ const (
 	RoleSection         GuidedNavigationRole = "section"         // Represents a generic standalone section of a document, which doesn't have a more specific semantic element to represent it.
 	RoleSeparator       GuidedNavigationRole = "separator"       // Indicates the element is a divider that separates and distinguishes sections of content or groups of menuitems.
 	RoleSequence        GuidedNavigationRole = "sequence"        // A sequence of related Guided Navigation Objects.
+	RoleSound           GuidedNavigationRole = "sound"           // Text representing a sound in a comic panel.
 	RoleSubtitle        GuidedNavigationRole = "subtitle"        // An explanatory or alternate title for the work, or a section or component within it.
 	RoleSummary         GuidedNavigationRole = "summary"         // A summary of an element contained in details.
 	RoleTable           GuidedNavigationRole = "table"           // A structure containing data or content laid out in tabular form.
+	RoleTableBody       GuidedNavigationRole = "tableBody"       // A group of body rows in a table.
+	RoleTableFooter     GuidedNavigationRole = "tableFooter"     // A group of footer rows in a table.
+	RoleTableHead       GuidedNavigationRole = "tableHead"       // A group of header rows in a table.
 	RoleTerm            GuidedNavigationRole = "term"            // A word or phrase with a corresponding definition.
+	RoleTextRangeLarge  GuidedNavigationRole = "textRangeLarge"  // A large range of text.
+	RoleTextRangeSmall  GuidedNavigationRole = "textRangeSmall"  // A small range of text.
 	RoleTip             GuidedNavigationRole = "tip"             // Helpful information that clarifies some aspect of the content or assists in its comprehension.
 	RoleToc             GuidedNavigationRole = "toc"             // A navigational aid that provides an ordered list of links to the major sectional headings in the content. A table of contents may cover an entire work, or only a smaller section of it.
 	RoleVideo           GuidedNavigationRole = "video"           // Embedded videos, movies, or audio files with captions in a document.
