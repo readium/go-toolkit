@@ -526,6 +526,60 @@ func TestConvertTable(t *testing.T) {
 	}`), res)
 }
 
+func TestConvertTableSections(t *testing.T) {
+	res := convertBody(t, `
+		<table>
+			<thead><tr><th scope="col">Count</th></tr></thead>
+			<tbody><tr><td>42</td></tr></tbody>
+			<tfoot><tr><td>Total: 42</td></tr></tfoot>
+		</table>`)
+	assert.JSONEq(t, guidedJSON(`{
+		"role": ["table"],
+		"children": [
+			{"role": ["tableHead"], "children": [
+				{"role": ["row"], "children": [{"role": ["columnheader"], "text": "Count"}]}
+			]},
+			{"role": ["tableBody"], "children": [
+				{"role": ["row"], "children": [{"role": ["cell"], "text": "42"}]}
+			]},
+			{"role": ["tableFooter"], "children": [
+				{"role": ["row"], "children": [{"role": ["cell"], "text": "Total: 42"}]}
+			]}
+		]
+	}`), res)
+}
+
+func TestConvertComicPanel(t *testing.T) {
+	res := convertBody(t, `
+		<div epub:type="panel-group">
+			<div epub:type="panel">
+				<div epub:type="balloon">Look out!</div>
+				<div epub:type="sound-area">Crash!</div>
+			</div>
+		</div>`)
+	assert.JSONEq(t, guidedJSON(`{
+		"role": ["panelGroup"],
+		"children": [{
+			"role": ["panel"],
+			"children": [
+				{"role": ["bubble"], "text": "Look out!"},
+				{"role": ["sound"], "text": "Crash!"}
+			]
+		}]
+	}`), res)
+}
+
+func TestConvertTextRanges(t *testing.T) {
+	res := convertBody(t, `
+		<div epub:type="text-range-large">
+			<p epub:type="text-range-small">Text</p>
+		</div>`)
+	assert.JSONEq(t, guidedJSON(`{
+		"role": ["textRangeLarge"],
+		"children": [{"role": ["paragraph", "textRangeSmall"], "text": "Text"}]
+	}`), res)
+}
+
 func TestConvertAudioVideo(t *testing.T) {
 	res := convertBody(t, `
 		<p>Listen: <audio src="audio.mp3"></audio> now</p>
