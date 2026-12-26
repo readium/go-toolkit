@@ -8,6 +8,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestA11yMergeFeatureNone(t *testing.T) {
+	a := A11y{Features: []A11yFeature{A11yFeatureNone}}
+	a.Merge(&A11y{AccessModes: []A11yAccessMode{A11yAccessModeTextual}})
+	assert.Equal(t, []A11yFeature{A11yFeatureNone}, a.Features)
+
+	a.Merge(&A11y{Features: []A11yFeature{A11yFeatureTableOfContents}})
+	assert.Equal(t, []A11yFeature{A11yFeatureTableOfContents}, a.Features)
+
+	a.Merge(&A11y{Features: []A11yFeature{A11yFeatureNone}})
+	assert.Equal(t, []A11yFeature{A11yFeatureTableOfContents}, a.Features)
+}
+
 func TestA11yUnmarshalMinimalJSON(t *testing.T) {
 	var m A11y
 	require.NoError(t, json.Unmarshal([]byte("{}"), &m))

@@ -60,6 +60,14 @@ func (a *A11y) Merge(other *A11y) {
 
 	a.AccessModes = extensions.AppendIfMissing(a.AccessModes, other.AccessModes...)
 	a.Features = extensions.AppendIfMissing(a.Features, other.Features...)
+	if len(a.Features) > 1 && slices.Contains(a.Features, A11yFeatureNone) {
+		features := slices.DeleteFunc(slices.Clone(a.Features), func(f A11yFeature) bool {
+			return f == A11yFeatureNone
+		})
+		if len(features) > 0 {
+			a.Features = features
+		}
+	}
 	a.Hazards = extensions.AppendIfMissing(a.Hazards, other.Hazards...)
 
 	for _, otherAms := range other.AccessModesSufficient {
